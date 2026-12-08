@@ -26,6 +26,7 @@ export const COLLECTIONS = {
   events: 'events',
   posts: 'posts',
   submissions: 'team_submissions',
+  settings: 'settings',
 } as const;
 
 const DEFAULT_POOL_MAX = 5;

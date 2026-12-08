@@ -15,6 +15,7 @@ import { rateLimit } from '../../middleware/rateLimit.js';
 import { NotFoundError } from '../../lib/errors.js';
 import { pathParam } from '../../lib/params.js';
 import { revalidateSite } from '../../lib/revalidate.js';
+import { resolveTenure } from '../tenure/repo.js';
 import { MAX_UPLOAD_BYTES, removeImage, storeImage } from '../../lib/uploads.js';
 import {
   approvalInput,
@@ -29,6 +30,7 @@ import {
   rejectSubmission,
   statusQuery,
   submissionInput,
+  submissionTenureQuery,
 } from './submissions.repo.js';
 
 /** Unreviewed photos are not team photos; approval moves them to `team/`. */
@@ -135,7 +137,16 @@ submissionsRouter.get(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const status = statusQuery.parse(req.query.status ?? undefined) ?? 'pending';
-    res.json({ submissions: await getSubmissions(status) });
+
+    /**
+     * Unlike /team, this defaults to every session rather than the current
+     * one: a reviewer wants to see what is waiting, and what is waiting is by
+     * definition for the session being collected rather than the one on the
+     * site. `?tenure=` narrows it once there is more than one year of history.
+     */
+    const tenure = await resolveTenure(submissionTenureQuery.parse(req.query.tenure ?? 'all'));
+
+    res.json({ tenure, submissions: await getSubmissions(status, tenure) });
   }),
 );
 

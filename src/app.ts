@@ -16,6 +16,7 @@ import { eventsRouter } from './modules/events/routes.js';
 import { postsRouter } from './modules/posts/routes.js';
 import { uploadsRouter } from './modules/uploads/routes.js';
 import { healthRouter } from './modules/health/routes.js';
+import { tenureRouter } from './modules/tenure/routes.js';
 
 export function createApp(): Express {
   const app = express();
@@ -58,6 +59,7 @@ export function createApp(): Express {
    */
   app.use('/team/submissions', submissionsRouter);
   app.use('/team', teamRouter);
+  app.use('/tenure', tenureRouter);
   app.use('/events', eventsRouter);
   app.use('/posts', postsRouter);
   app.use('/uploads', uploadsRouter);
@@ -65,7 +67,15 @@ export function createApp(): Express {
   app.get('/', (_req, res) => {
     res.json({
       name: 'gdgoc-lasu-api',
-      endpoints: ['/health', '/team', '/team/submissions', '/events', '/posts', '/uploads'],
+      endpoints: [
+        '/health',
+        '/team',
+        '/team/submissions',
+        '/tenure',
+        '/events',
+        '/posts',
+        '/uploads',
+      ],
     });
   });
 

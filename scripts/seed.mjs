@@ -22,8 +22,18 @@ import path from 'node:path';
 import process from 'node:process';
 import { MongoClient } from 'mongodb';
 import matter from 'gray-matter';
+import { DEFAULT_TENURE, nextTenure } from '../src/lib/tenure.ts';
 
 const force = process.argv.includes('--force');
+
+/**
+ * The session the bundled seed team belongs to.
+ *
+ * Overridable, because a fresh deployment later on would be seeding a
+ * different year's committee: `npm run db:seed -- --tenure 2027/2028`.
+ */
+const tenureAt = process.argv.indexOf('--tenure');
+const SEED_TENURE = tenureAt !== -1 && process.argv[tenureAt + 1] ? process.argv[tenureAt + 1] : DEFAULT_TENURE;
 
 function loadEnv() {
   for (const file of ['.env.local', '.env']) {
@@ -121,6 +131,7 @@ function teamOperations(members, now) {
         role: m.role,
         category: m.category,
         accent: m.accent,
+        tenure: SEED_TENURE,
         imageUrl: m.imageUrl ?? null,
         socials: m.socials ?? {},
         sortOrder: index,
@@ -192,7 +203,7 @@ async function main() {
   const posts = readBlogPosts();
 
   console.log(
-    `Seeding ${teamSeed.length} team members, ${eventsSeed.length} events, ` +
+    `Seeding ${teamSeed.length} team members (${SEED_TENURE}), ${eventsSeed.length} events, ` +
       `${posts.length} posts${force ? ' (overwriting existing documents)' : ''}.`,
   );
 
@@ -202,6 +213,29 @@ async function main() {
     await client.connect();
     const db = client.db(databaseName(uri));
     const now = new Date();
+
+    /**
+     * The tenure settings, if they are not already there.
+     *
+     * $setOnInsert so a re-run never drags the site back to the seed's session
+     * after somebody has turned it over to a new committee.
+     */
+    const settings = await db.collection('settings').updateOne(
+      { _id: 'tenure' },
+      {
+        $setOnInsert: {
+          current: SEED_TENURE,
+          openForSubmissions: nextTenure(SEED_TENURE),
+          updatedAt: now,
+        },
+      },
+      { upsert: true },
+    );
+    console.log(
+      `  settings:     ${settings.upsertedCount === 1
+        ? `current ${SEED_TENURE}, open ${nextTenure(SEED_TENURE)}`
+        : 'already set, left alone'}`,
+    );
 
     console.log(`  team_members: ${await write(db, 'team_members', teamOperations(teamSeed, now))} written`);
     console.log(`  events:       ${await write(db, 'events', eventOperations(eventsSeed, now))} written`);

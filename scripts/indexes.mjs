@@ -68,11 +68,30 @@ async function applyCollection(db, existing, spec) {
     console.log(`→ ${spec.name} (created)`);
   }
 
+  /**
+   * Indexes a previous version of this file declared and no longer wants.
+   *
+   * An index cannot be redefined under the same name with different keys —
+   * createIndex refuses with a conflict — so a changed index is a drop of the
+   * old name plus a create of the new one. Dropping something already absent
+   * is not an error worth stopping for, which keeps this re-runnable.
+   */
+  for (const name of spec.dropIndexes ?? []) {
+    try {
+      await db.collection(spec.name).dropIndex(name);
+      console.log(`    dropped ${name} (superseded)`);
+    } catch (error) {
+      if (error.codeName !== 'IndexNotFound') throw error;
+    }
+  }
+
   for (const index of spec.indexes) {
     const { key, ...options } = index;
     await db.collection(spec.name).createIndex(key, options);
     console.log(`    index ${options.name}`);
   }
+
+  if (spec.indexes.length === 0) console.log('    (no indexes beyond _id)');
 }
 
 async function main() {

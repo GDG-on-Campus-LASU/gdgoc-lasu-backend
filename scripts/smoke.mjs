@@ -170,7 +170,7 @@ try {
   {
     const root = await call('GET', '/');
     eq('GET / -> 200', root.status, 200);
-    eq('  lists every router', root.body.endpoints, ['/health', '/team', '/team/submissions', '/events', '/posts', '/uploads']);
+    eq('  lists every router', root.body.endpoints, ['/health', '/team', '/team/submissions', '/tenure', '/events', '/posts', '/uploads']);
 
     const health = await call('GET', '/health');
     eq('GET /health -> 200', health.status, 200);
@@ -252,7 +252,7 @@ try {
     eq('GET /team/<slug> -> 200', bySlug.status, 200);
     eq('  both identifiers reach the same record', bySlug.body.member.id, member.id);
 
-    const listed = await call('GET', '/team');
+    const listed = await call('GET', '/team?tenure=all');
     ok('  appears in the listing', listed.body.members.some((m) => m.id === member.id));
 
     eq('PATCH /team/<id> {} -> 400', (await call('PATCH', `/team/${member.id}`, { headers: json, body: {} })).status, 400);
@@ -267,7 +267,7 @@ try {
     eq('PATCH socials replaces rather than merges', replaced.body.member.socials, { linkedin: 'https://linkedin.com/in/example' });
 
     await call('PATCH', `/team/${member.id}`, { headers: json, body: { published: false } });
-    const hidden = await call('GET', '/team');
+    const hidden = await call('GET', '/team?tenure=all');
     ok('unpublished member drops out of the listing', !hidden.body.members.some((m) => m.id === member.id));
     const stillDirect = await call('GET', `/team/${SLUG}-member`);
     if (stillDirect.status === 200) {
@@ -285,7 +285,7 @@ try {
       body: { slug: `${SLUG}-order-a`, name: 'Alpha', role: 'R', category: 'design', accent: 'blue', sortOrder: 9001 } });
     created.team.push(a.body.member.id, b.body.member.id);
 
-    const mine = (await call('GET', '/team')).body.members
+    const mine = (await call('GET', '/team?tenure=all')).body.members
       .filter((m) => m.sortOrder === 9001)
       .map((m) => m.name);
     eq('equal sortOrder falls back to name', mine, ['Alpha', 'Bravo']);
@@ -635,7 +635,8 @@ try {
     ok('  an accent was assigned', (member.color ?? '').startsWith('var(--google-'), member.color);
     eq('  role copied from the submission', member.role, 'Designer');
     eq('  socials copied across whole', Object.keys(member.socials).sort(), ['github', 'instagram', 'linkedin', 'website']);
-    ok('  the member is published', (await call('GET', '/team')).body.members.some((m) => m.id === member.id));
+    ok('  the member is published',
+      (await call('GET', '/team?tenure=all')).body.members.some((m) => m.id === member.id));
 
     ok('the photo moved to team/', (member.image ?? '').includes('/team/'), member.image);
     ok('  and really exists there', await cloudinaryExists(member.image));
@@ -654,7 +655,8 @@ try {
     // The published member must never carry the submitter's email.
     const publicMember = await call('GET', `/team/${member.slug}`);
     ok('GET /team/<slug> exposes no email', !JSON.stringify(publicMember.body).includes('example.invalid'));
-    ok('GET /team exposes no email', !JSON.stringify((await call('GET', '/team')).body).includes('example.invalid'));
+    ok('GET /team exposes no email',
+      !JSON.stringify((await call('GET', '/team?tenure=all')).body).includes('example.invalid'));
 
     const overridden = await call('POST', `/team/submissions/${plain.id}/approve`, {
       headers: json,
@@ -744,6 +746,161 @@ try {
     eq('  body is { deleted: true }', removed.body, { deleted: true });
     eq('  then 404', (await call('GET', `/team/submissions/${retried.id}`, { headers: auth })).status, 404);
     created.submissions = created.submissions.filter((id) => id !== retried.id);
+  }
+
+  section('tenure');
+  {
+    const overview = await call('GET', '/tenure');
+    eq('GET /tenure -> 200', overview.status, 200);
+    ok('  reports the current session', /^\d{4}\/\d{4}$/.test(overview.body.current ?? ''), overview.body.current);
+    ok('  reports the session open for submissions', /^\d{4}\/\d{4}$/.test(overview.body.openForSubmissions ?? ''), overview.body.openForSubmissions);
+    ok('  lists the sessions on record with counts',
+      Array.isArray(overview.body.tenures) && overview.body.tenures.every((t) => typeof t.members === 'number'),
+      JSON.stringify(overview.body.tenures));
+
+    const { current, openForSubmissions } = overview.body;
+    eq('PATCH /tenure without a token -> 401', (await call('PATCH', '/tenure', { body: { current } })).status, 401);
+    eq('PATCH /tenure {} -> 400', (await call('PATCH', '/tenure', { headers: json, body: {} })).status, 400);
+
+    // The pattern alone would accept these; the second year must follow the first.
+    for (const bad of ['2025/2027', '2026/2025', '2025/26', 'current', '']) {
+      eq(`PATCH /tenure current=${JSON.stringify(bad)} -> 400`,
+        (await call('PATCH', '/tenure', { headers: json, body: { current: bad } })).status, 400);
+    }
+    eq('PATCH /tenure with an unknown field -> 400',
+      (await call('PATCH', '/tenure', { headers: json, body: { previous: '2024/2025' } })).status, 400);
+
+    // Default listing follows the current session, and nothing else.
+    const scoped = await call('GET', '/team');
+    eq('GET /team echoes the session it answered for', scoped.body.tenure, current);
+    ok('  every member is from that session', scoped.body.members.every((m) => m.tenure === current),
+      [...new Set(scoped.body.members.map((m) => m.tenure))].join(','));
+
+    eq('GET /team?tenure=current matches the default', (await call('GET', '/team?tenure=current')).body.tenure, current);
+    const all = await call('GET', '/team?tenure=all');
+    eq('GET /team?tenure=all -> 200', all.status, 200);
+    eq('  tenure is null for "all"', all.body.tenure, null);
+    ok('  returns at least as many members', all.body.members.length >= scoped.body.members.length);
+
+    const explicit = await call('GET', `/team?tenure=${encodeURIComponent(current)}`);
+    eq('GET /team?tenure=<session> -> 200', explicit.status, 200);
+    eq('  same members as the default', explicit.body.members.length, scoped.body.members.length);
+
+    eq('GET /team?tenure=2025/2027 -> 400', (await call('GET', '/team?tenure=2025%2F2027')).status, 400);
+    eq('GET /team?tenure=garbage -> 400', (await call('GET', '/team?tenure=garbage')).status, 400);
+
+    const empty = await call('GET', '/team?tenure=1999/2000');
+    eq('GET /team for a session with nobody in it -> 200', empty.status, 200);
+    eq('  and an empty list', empty.body.members, []);
+
+    // A member added by hand lands in the session being collected, not the
+    // one on the site — which is what adding somebody now almost always means.
+    const added = await call('POST', '/team', { headers: json, body: {
+      slug: 'zz-smoke-tenure-default', name: 'Zz Tenure Default', role: 'R',
+      category: 'technical', accent: 'blue', sortOrder: 9400 } });
+    created.team.push(added.body.member.id);
+    eq('POST /team defaults to the open session', added.body.member.tenure, openForSubmissions);
+    ok('  so it is absent from the current team listing',
+      !(await call('GET', '/team')).body.members.some((m) => m.id === added.body.member.id));
+    ok('  but present when asked for its own session',
+      (await call('GET', `/team?tenure=${encodeURIComponent(openForSubmissions)}`)).body.members
+        .some((m) => m.id === added.body.member.id));
+
+    const explicitTenure = await call('POST', '/team', { headers: json, body: {
+      slug: 'zz-smoke-tenure-explicit', name: 'Zz Tenure Explicit', role: 'R',
+      category: 'design', accent: 'red', tenure: '2019/2020', sortOrder: 9401 } });
+    created.team.push(explicitTenure.body.member.id);
+    eq('POST /team honours an explicit session', explicitTenure.body.member.tenure, '2019/2020');
+    eq('POST /team with an impossible session -> 400',
+      (await call('POST', '/team', { headers: json, body: {
+        slug: 'zz-smoke-tenure-bad', name: 'X', role: 'R', category: 'design',
+        accent: 'red', tenure: '2019/2021' } })).status, 400);
+
+    // The whole point: the same person can serve two sessions under one slug.
+    const sameSlugA = await call('POST', '/team', { headers: json, body: {
+      slug: 'zz-smoke-returning', name: 'Zz Returning Member', role: 'Member',
+      category: 'leads', accent: 'green', tenure: '2019/2020', sortOrder: 9402 } });
+    const sameSlugB = await call('POST', '/team', { headers: json, body: {
+      slug: 'zz-smoke-returning', name: 'Zz Returning Member', role: 'Lead',
+      category: 'leads', accent: 'green', tenure: '2020/2021', sortOrder: 9402 } });
+    eq('the same slug in a second session -> 201', sameSlugB.status, 201);
+    created.team.push(sameSlugA.body.member.id, sameSlugB.body.member.id);
+    ok('  two distinct records', sameSlugA.body.member.id !== sameSlugB.body.member.id);
+
+    const clash = await call('POST', '/team', { headers: json, body: {
+      slug: 'zz-smoke-returning', name: 'Someone Else', role: 'R',
+      category: 'leads', accent: 'blue', tenure: '2020/2021' } });
+    eq('the same slug twice in ONE session -> 409', clash.status, 409);
+    ok('  and the message names the session', (clash.body.error ?? '').includes('2020/2021'), clash.body.error);
+
+    const bySlug = await call('GET', '/team/zz-smoke-returning');
+    eq('GET /team/<slug> resolves to the most recent session', bySlug.body.member.tenure, '2020/2021');
+
+    // Turning the site over is one call.
+    const flipped = await call('PATCH', '/tenure', { headers: json, body: { current: '2020/2021' } });
+    eq('PATCH /tenure -> 200', flipped.status, 200);
+    eq('  current changed', flipped.body.current, '2020/2021');
+    eq('  the other setting is untouched', flipped.body.openForSubmissions, openForSubmissions);
+    ok('  reports how many published members the new session has',
+      typeof flipped.body.publishedInCurrent === 'number', String(flipped.body.publishedInCurrent));
+    eq('  and GET /team follows it', (await call('GET', '/team')).body.tenure, '2020/2021');
+
+    const restored = await call('PATCH', '/tenure', { headers: json, body: { current, openForSubmissions } });
+    eq('restored the original settings', [restored.body.current, restored.body.openForSubmissions], [current, openForSubmissions]);
+  }
+
+  section('tenure — submissions');
+  {
+    const { openForSubmissions } = (await call('GET', '/tenure')).body;
+
+    const f = new FormData();
+    f.set('name', 'Zz Smoke Tenure Submitter');
+    f.set('role', 'Volunteer');
+    f.set('category', 'outreach');
+    f.set('email', 'zz-smoke-tenure@example.invalid');
+    f.set('tenure', '1999/2000');
+    const rejectedField = await submitCall('POST', '/team/submissions', { raw: f });
+    eq('a submitter cannot choose the session -> 400', rejectedField.status, 400);
+
+    const g = new FormData();
+    g.set('name', 'Zz Smoke Tenure Submitter');
+    g.set('role', 'Volunteer');
+    g.set('category', 'outreach');
+    g.set('email', 'zz-smoke-tenure@example.invalid');
+    eq('a valid submission -> 201', (await submitCall('POST', '/team/submissions', { raw: g })).status, 201);
+
+    const queued = (await call('GET', '/team/submissions', { headers: auth })).body.submissions
+      .find((sub) => sub.email === 'zz-smoke-tenure@example.invalid');
+    created.submissions.push(queued.id);
+    eq('stamped with the session being collected', queued.tenure, openForSubmissions);
+
+    const queue = await call('GET', '/team/submissions', { headers: auth });
+    eq('the review queue spans every session by default', queue.body.tenure, null);
+    ok('  and can be narrowed to one',
+      (await call('GET', `/team/submissions?tenure=${encodeURIComponent(openForSubmissions)}`, { headers: auth }))
+        .body.submissions.every((sub) => sub.tenure === openForSubmissions));
+    eq('  a session with no submissions -> empty',
+      (await call('GET', '/team/submissions?tenure=1999/2000', { headers: auth })).body.submissions, []);
+
+    const approved = await call('POST', `/team/submissions/${queued.id}/approve`, { headers: json, body: {} });
+    eq('approval carries the session to the member', approved.body.member.tenure, openForSubmissions);
+    created.team.push(approved.body.member.id);
+
+    const h = new FormData();
+    h.set('name', 'Zz Smoke Tenure Override');
+    h.set('role', 'Volunteer');
+    h.set('category', 'programs');
+    h.set('email', 'zz-smoke-tenure2@example.invalid');
+    await submitCall('POST', '/team/submissions', { raw: h });
+    const second = (await call('GET', '/team/submissions', { headers: auth })).body.submissions
+      .find((sub) => sub.email === 'zz-smoke-tenure2@example.invalid');
+    created.submissions.push(second.id);
+
+    const overridden = await call('POST', `/team/submissions/${second.id}/approve`, {
+      headers: json, body: { tenure: '2019/2020' },
+    });
+    eq('a lead may override the session at approval', overridden.body.member.tenure, '2019/2020');
+    created.team.push(overridden.body.member.id);
   }
 
   section('error shapes');

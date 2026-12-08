@@ -44,9 +44,11 @@ src/modules/<name>/
 src/modules/team/
   submissions.repo.ts   the public submission queue
   submissions.routes.ts mounted BEFORE /team — see the note in app.ts
+src/modules/tenure/     which session is shown, which is collected
+src/lib/tenure.ts       the session vocabulary, imported by the scripts too
 src/seed/               starting content, read only by scripts/seed.mjs
 db/schema.mjs           collections, JSON Schema validators, indexes
-scripts/                indexes.mjs, seed.mjs
+scripts/                indexes.mjs, seed.mjs, smoke.mjs, backfill-tenure.mjs
 ```
 
 Two rules keep this navigable: queries live only in `repo.ts` files, and HTTP
@@ -60,7 +62,7 @@ Reads are public. Writes need `Authorization: Bearer $ADMIN_API_TOKEN`.
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/health` | – | Booleans and a latency, for status checks |
-| GET | `/team` | – | `?category=leads\|technical\|design\|programs\|outreach` |
+| GET | `/team` | – | `?category=…`, `?tenure=current\|all\|2026/2027` |
 | POST | `/team` | ✓ | |
 | GET | `/team/{id\|slug}` | – | Either identifier works |
 | PATCH | `/team/{id\|slug}` | ✓ | |
@@ -82,12 +84,15 @@ Reads are public. Writes need `Authorization: Bearer $ADMIN_API_TOKEN`.
 | POST | `/team/submissions/{id}/approve` | ✓ | Creates or updates the member |
 | POST | `/team/submissions/{id}/reject` | ✓ | Deletes the submitted photo |
 | DELETE | `/team/submissions/{id}` | ✓ | Hard delete, for spam |
+| GET | `/tenure` | – | Which session is shown, which is being collected |
+| PATCH | `/tenure` | ✓ | Turn the site over to a new committee |
 | GET | `/uploads` | – | The current limits |
 | POST | `/uploads` | ✓ | multipart `file`, optional `prefix` |
 
 A team member can be addressed by either identifier. The id is a 24-character
 hex ObjectId (`6752f1a9c3d4e5f607182930`); events and posts are keyed by their
-slug, which is also what the website links to.
+slug, which is also what the website links to. A member slug is unique within
+an academic session rather than globally — see [Tenures](#tenures).
 
 Errors are always `{ "error": "..." }`, with `details` on a validation failure:
 `400` invalid, `401` missing or wrong token, `404` no such record, `409`
@@ -193,6 +198,92 @@ name, role, category, socials and photo across, not the email, and clears
 submission deletes itself after **30 days**, enforced by a TTL index rather
 than left as a policy nobody remembers to run. The email is never logged.
 
+## Tenures
+
+The committee turns over every year, so a team member belongs to an academic
+session — `2025/2026` — rather than to the organisation in general. Last year's
+team is not deleted when this year's arrives; it is still true, and an archive
+page can show it.
+
+**`GET /team` answers for one session at a time.** With no `?tenure=`, that is
+the session the leads have marked current, so the website keeps calling
+`GET /team` unchanged and turning the site over to a new committee is a single
+`PATCH /tenure`, not a deploy.
+
+```
+GET /team                    the current session
+GET /team?tenure=current     the same, spelled out
+GET /team?tenure=2025/2026   one named session
+GET /team?tenure=all         every session, newest first, for an archive
+```
+
+The response echoes which session it answered for (`null` for `all`).
+
+### Two settings, not one
+
+```bash
+curl "$SITE/tenure"
+# { "current": "2025/2026", "openForSubmissions": "2026/2027", "tenures": [ … ] }
+```
+
+- **`current`** — what `GET /team` shows. The team on the site.
+- **`openForSubmissions`** — what a new submission is stamped with.
+
+They differ exactly when it matters. While the 2026/2027 committee is still
+being collected, the site must keep showing the complete 2025/2026 team. This
+is also why `current` is stored rather than derived: "the newest session on
+record" would flip the team page to a half-empty new committee the moment the
+first person was approved.
+
+When the new team is complete, hand the site over:
+
+```bash
+curl -X PATCH "$SITE/tenure" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{ "current": "2026/2027", "openForSubmissions": "2027/2028" }'
+# -> { …, "publishedInCurrent": 24 }
+```
+
+`publishedInCurrent` is returned because the usual mistake is flipping too
+early: a team page that has gone empty is worth knowing about straight away
+rather than hearing about from a visitor.
+
+### What this means elsewhere
+
+- **A slug is unique per session, not globally.** Somebody re-elected for a
+  second year is two documents sharing one slug, which a global unique index
+  would have forced to `ada-lovelace-2`. `GET /team/{slug}` resolves to the
+  most recent session the slug appears in.
+- **`POST /team` defaults to `openForSubmissions`**, since adding somebody by
+  hand almost always means the team being built. Pass `tenure` to override.
+- **Submitters cannot choose a session** — the API stamps it, exactly as it
+  does the slug and the accent. A lead can override it at approval.
+- **The review queue spans every session by default**, unlike `/team`: what is
+  waiting is by definition for the session being collected. `?tenure=` narrows
+  it once there is more than one year of history.
+- A session is validated beyond its shape: the second year must follow the
+  first, so `2025/2027` is a `400`. A typo there would file a whole team under
+  a session nothing ever asks for.
+
+### Moving an existing database onto tenures
+
+[scripts/backfill-tenure.mjs](scripts/backfill-tenure.mjs) gives documents
+written before tenures existed one. It is a dry run unless you pass `--write`,
+and it only touches documents with no session recorded, so it is safe to
+re-run.
+
+```bash
+npm run db:indexes                           # the validator and indexes first
+node scripts/backfill-tenure.mjs             # see what it would do
+node scripts/backfill-tenure.mjs --write
+```
+
+Members on record become the existing session (`--tenure`, default
+`2025/2026`). *Pending* submissions become the one being collected (`--open`,
+default the following year) — nobody submits to join a committee that has
+already finished, and filing them under the old session would hide them from
+the queue.
+
 ## Checking it works
 
 ```bash
@@ -201,9 +292,10 @@ npm run smoke
 
 Runs every endpoint against the real database and the real Cloudinary account
 named in `.env`: CRUD on all three resources, the auth and validation refusals,
-Markdown sanitisation, draft visibility, event ordering, both rate limits, the
-submission → review → approve/reject flow, and the upload → attach → replace →
-delete cycle including whether the replaced image really left Cloudinary.
+Markdown sanitisation, draft visibility, event ordering, both rate limits,
+tenure filtering and handover, the submission → review → approve/reject flow,
+and the upload → attach → replace → delete cycle including whether the replaced
+image really left Cloudinary.
 
 Safe to run anywhere, including against live content. Every record it creates is
 prefixed `zz-smoke-` and deleted again in a `finally`, every image it uploads is

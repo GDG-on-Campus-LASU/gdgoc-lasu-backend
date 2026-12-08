@@ -4,6 +4,12 @@
  * `:id` accepts either a document id or a slug, so callers can use whichever
  * they hold. Clients that keep URLs (the website) have the slug; clients that
  * keep records (an admin UI) have the id.
+ *
+ * Every listing is scoped to one academic session. With no `?tenure=`, that is
+ * the session the leads have marked current — so the website keeps calling
+ * GET /team and gets the right committee, and turning the site over to a new
+ * one is a PATCH to /tenure rather than a change here. `?tenure=all` returns
+ * every session, newest first, for an archive page.
  */
 import { Router } from 'express';
 import { z } from 'zod';
@@ -13,6 +19,7 @@ import { NotFoundError } from '../../lib/errors.js';
 import { pathParam } from '../../lib/params.js';
 import { removeImage } from '../../lib/uploads.js';
 import { revalidateSite } from '../../lib/revalidate.js';
+import { resolveTenure, tenureFilter } from '../tenure/repo.js';
 import {
   TEAM_CATEGORIES,
   createTeamMember,
@@ -34,9 +41,18 @@ import {
  */
 const OBJECT_ID = /^[0-9a-f]{24}$/i;
 
-/** Resolve the `:id` segment, whichever form it is in. */
+/**
+ * Resolve the `:id` segment, whichever form it is in.
+ *
+ * An id identifies one document outright. A slug only identifies one within a
+ * session, so it is looked up across every session and resolves to the most
+ * recent — the person the site is currently about. A write then addresses the
+ * document it found by id, so it cannot touch the wrong year by accident.
+ */
 async function findMember(idOrSlug: string): Promise<TeamMember | null> {
-  return OBJECT_ID.test(idOrSlug) ? getTeamMemberById(idOrSlug) : getTeamMemberBySlug(idOrSlug);
+  return OBJECT_ID.test(idOrSlug)
+    ? getTeamMemberById(idOrSlug)
+    : getTeamMemberBySlug(idOrSlug, { tenure: null });
 }
 
 const categoryQuery = z.enum(TEAM_CATEGORIES).optional();
@@ -47,8 +63,16 @@ teamRouter.get(
   '/',
   asyncHandler(async (req, res) => {
     const category = categoryQuery.parse(req.query.category ?? undefined);
-    const members = category ? await getTeamMembersByCategory(category) : await getTeamMembers();
-    res.json({ members });
+    const tenure = await resolveTenure(tenureFilter.parse(req.query.tenure ?? undefined));
+    const scope = { tenure };
+
+    const members = category
+      ? await getTeamMembersByCategory(category, scope)
+      : await getTeamMembers(scope);
+
+    // `tenure` is echoed so a caller knows which session it was given without
+    // having to ask /tenure as well — it is null only for ?tenure=all.
+    res.json({ tenure, members });
   }),
 );
 

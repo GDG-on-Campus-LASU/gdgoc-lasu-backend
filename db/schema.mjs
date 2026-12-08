@@ -17,6 +17,8 @@
  * updateEvent() in src/modules/events/repo.ts.
  */
 
+import { TENURE_PATTERN } from '../src/lib/tenure.ts';
+
 const ACCENTS = ['blue', 'green', 'red', 'yellow'];
 const TEAM_CATEGORIES = ['leads', 'technical', 'design', 'programs', 'outreach'];
 
@@ -36,12 +38,20 @@ export const collections = [
         bsonType: 'object',
         additionalProperties: false,
         required: [
-          'slug', 'name', 'role', 'category', 'accent',
+          'slug', 'name', 'role', 'category', 'accent', 'tenure',
           'socials', 'sortOrder', 'published', 'createdAt', 'updatedAt',
         ],
         properties: {
           _id: { bsonType: 'objectId' },
           slug: { bsonType: 'string', pattern: SLUG_PATTERN, maxLength: 100 },
+          /**
+           * The academic session this person served in, "2025/2026".
+           *
+           * A member belongs to a session, not to the organisation in general:
+           * the committee turns over every year and last year's team is still
+           * true. GET /team answers for one session at a time.
+           */
+          tenure: { bsonType: 'string', pattern: TENURE_PATTERN },
           name: { bsonType: 'string', minLength: 1, maxLength: 160 },
           role: { bsonType: 'string', minLength: 1, maxLength: 160 },
           category: { enum: TEAM_CATEGORIES },
@@ -69,11 +79,23 @@ export const collections = [
         },
       },
     },
+    /**
+     * Replaced when tenures arrived: a slug is unique within a session, not
+     * across all of them, and every listing is now filtered by session.
+     */
+    dropIndexes: ['team_slug_unique', 'team_listing'],
     indexes: [
-      // The slug is how the website addresses a member, so it must be unique
-      // even though it is not the document key.
-      { key: { slug: 1 }, name: 'team_slug_unique', unique: true },
-      { key: { published: 1, sortOrder: 1, name: 1 }, name: 'team_listing' },
+      /**
+       * The slug is how the website addresses a member, so it must be unique —
+       * but only within a tenure. Somebody re-elected for a second year is two
+       * documents with the same slug, and a globally unique index would force
+       * the second one to be "ada-lovelace-2", which is nobody's URL.
+       */
+      { key: { tenure: 1, slug: 1 }, name: 'team_slug_unique_per_tenure', unique: true },
+      {
+        key: { tenure: 1, published: 1, sortOrder: 1, name: 1 },
+        name: 'team_listing_by_tenure',
+      },
     ],
   },
 
@@ -188,7 +210,7 @@ export const collections = [
       $jsonSchema: {
         bsonType: 'object',
         additionalProperties: false,
-        required: ['name', 'role', 'category', 'email', 'socials', 'note',
+        required: ['name', 'role', 'category', 'email', 'tenure', 'socials', 'note',
                    'status', 'reviewNote', 'createdAt', 'updatedAt'],
         properties: {
           _id: { bsonType: 'objectId' },
@@ -202,6 +224,12 @@ export const collections = [
           category: { enum: TEAM_CATEGORIES },
           // Contact detail, never published.
           email: { bsonType: 'string', minLength: 3, maxLength: 200 },
+          /**
+           * The session being collected, stamped by the API from the tenure
+           * setting — never sent by the submitter, who has no business
+           * declaring which year's team they are on.
+           */
+          tenure: { bsonType: 'string', pattern: TENURE_PATTERN },
           socials: {
             bsonType: 'object',
             additionalProperties: false,
@@ -229,10 +257,12 @@ export const collections = [
         },
       },
     },
+    // Superseded once the queue had to be filtered by session too.
+    dropIndexes: ['submissions_queue'],
     indexes: [
       // The review queue is the only listing that matters, and it is always
-      // filtered by status.
-      { key: { status: 1, createdAt: -1 }, name: 'submissions_queue' },
+      // filtered by status, and from the second year onwards by session.
+      { key: { status: 1, tenure: 1, createdAt: -1 }, name: 'submissions_queue_by_tenure' },
 
       /**
        * One pending submission per email, enforced rather than checked.
@@ -266,5 +296,42 @@ export const collections = [
         expireAfterSeconds: 30 * 24 * 60 * 60,
       },
     ],
+  },
+
+  {
+    /**
+     * One document, holding which session the site shows and which one is
+     * being collected.
+     *
+     * These are two different things, and conflating them breaks exactly the
+     * situation this was built for: while the 2026/2027 team is still being
+     * collected, the site must keep showing the complete 2025/2026 team.
+     * Deriving "current" as "the highest tenure on record" would flip the team
+     * page to a half-empty new committee the moment the first person was
+     * approved.
+     *
+     * It is content rather than configuration — the leads decide when the site
+     * changes over — so it lives here and is changed with an API call, not a
+     * redeploy.
+     */
+    name: 'settings',
+    validator: {
+      $jsonSchema: {
+        bsonType: 'object',
+        additionalProperties: false,
+        required: ['_id', 'current', 'openForSubmissions', 'updatedAt'],
+        properties: {
+          // Exactly one document, so the key is a fixed word.
+          _id: { enum: ['tenure'] },
+          // What GET /team answers with when no tenure is asked for.
+          current: { bsonType: 'string', pattern: TENURE_PATTERN },
+          // What a new submission is stamped with.
+          openForSubmissions: { bsonType: 'string', pattern: TENURE_PATTERN },
+          updatedAt: { bsonType: 'date' },
+        },
+      },
+    },
+    // A single known document needs no index beyond _id.
+    indexes: [],
   },
 ];

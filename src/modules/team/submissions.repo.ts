@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { COLLECTIONS, getCollection, isDuplicateKey, withTransaction } from '../../db.js';
 import { ConflictError, NotFoundError } from '../../lib/errors.js';
 import { ACCENTS, type Accent } from '../../lib/accents.js';
+import { getTenureSettings, tenure as tenureSchema, tenureFilter } from '../tenure/repo.js';
 import { renameImage, removeImage } from '../../lib/uploads.js';
 import {
   TEAM_CATEGORIES,
@@ -100,6 +101,11 @@ export const approvalInput = z
     accent: z.enum(ACCENTS).optional(),
     sortOrder: z.number().int().min(0).max(100_000).optional(),
     role: z.string().trim().min(1).max(160).optional(),
+    /**
+     * Normally the session the submission was stamped with. Overridable for
+     * the case where somebody submitted while the wrong session was open.
+     */
+    tenure: tenureSchema.optional(),
   })
   .strict();
 
@@ -108,6 +114,9 @@ export const rejectionInput = z
   .strict();
 
 export const statusQuery = z.enum([...SUBMISSION_STATUSES, 'all']).optional();
+
+/** The review queue is filtered by session too, once there is more than one. */
+export const submissionTenureQuery = tenureFilter;
 
 // ── mapping ─────────────────────────────────────────────────────────────────
 
@@ -118,6 +127,7 @@ export interface SubmissionDoc {
   role: string;
   category: TeamCategory;
   email: string;
+  tenure: string;
   socials: TeamSocials;
   imageUrl: string | null;
   note: string;
@@ -144,6 +154,8 @@ export interface Submission {
   role: string;
   category: string;
   email: string;
+  /** The session this submission is for, stamped by the API. */
+  tenure: string;
   socials: TeamSocials;
   imageUrl: string | null;
   note: string;
@@ -163,6 +175,7 @@ function fromDoc(doc: SubmissionDoc): Submission {
     role: doc.role,
     category: doc.category,
     email: doc.email,
+    tenure: doc.tenure,
     socials: doc.socials ?? {},
     imageUrl: doc.imageUrl ?? null,
     note: doc.note,
@@ -176,7 +189,7 @@ function fromDoc(doc: SubmissionDoc): Submission {
 }
 
 const submissions = () => getCollection<SubmissionDoc>(COLLECTIONS.submissions);
-const members = () => getCollection<{ _id: ObjectId; slug: string }>(COLLECTIONS.team);
+const members = () => getCollection<{ _id: ObjectId; slug: string; tenure: string }>(COLLECTIONS.team);
 
 function toObjectId(id: string): ObjectId | null {
   return ObjectId.isValid(id) ? ObjectId.createFromHexString(id) : null;
@@ -203,13 +216,20 @@ export function slugify(value: string): string {
  * Deriving silently is fine; refusing an approval because two people share a
  * name is not. The unique index is still the backstop — two approvals racing
  * here would both see the same slug free, and the loser gets a 409.
+ *
+ * Only collisions *within the session* count. Somebody re-elected keeps their
+ * slug in the new session rather than becoming "ada-lovelace-2".
  */
-async function availableSlug(base: string, session?: ClientSession): Promise<string> {
+async function availableSlug(
+  base: string,
+  tenure: string,
+  session?: ClientSession,
+): Promise<string> {
   const collection = await members();
 
   for (let suffix = 1; suffix <= 50; suffix += 1) {
     const candidate = suffix === 1 ? base : `${base}-${suffix}`;
-    const taken = await collection.findOne({ slug: candidate }, { session });
+    const taken = await collection.findOne({ tenure, slug: candidate }, { session });
     if (!taken) return candidate;
   }
 
@@ -218,17 +238,23 @@ async function availableSlug(base: string, session?: ClientSession): Promise<str
   );
 }
 
-/** Keeps the four brand colours roughly even across the directory. */
-async function balancedAccent(session?: ClientSession): Promise<Accent> {
-  const count = await (await members()).countDocuments({}, { session });
+/** Keeps the four brand colours roughly even across the session's directory. */
+async function balancedAccent(tenure: string, session?: ClientSession): Promise<Accent> {
+  const count = await (await members()).countDocuments({ tenure }, { session });
   return ACCENTS[count % ACCENTS.length] ?? 'blue';
 }
 
 // ── reads ───────────────────────────────────────────────────────────────────
 
-export async function getSubmissions(status: SubmissionStatus | 'all' = 'pending'): Promise<Submission[]> {
+export async function getSubmissions(
+  status: SubmissionStatus | 'all' = 'pending',
+  tenure: string | null = null,
+): Promise<Submission[]> {
   const docs = await (await submissions())
-    .find(status === 'all' ? {} : { status })
+    .find({
+      ...(status === 'all' ? {} : { status }),
+      ...(tenure === null ? {} : { tenure }),
+    })
     .sort({ createdAt: -1 })
     .toArray();
   return docs.map(fromDoc);
@@ -259,12 +285,21 @@ export async function createSubmission(
   extra: { imageUrl: string | null; submitterIp: string | null },
 ): Promise<void> {
   const now = new Date();
+
+  /**
+   * Stamped from the setting, never taken from the request. Which year's team
+   * is being collected is not the submitter's call, for the same reason the
+   * slug and the accent are not.
+   */
+  const { openForSubmissions } = await getTenureSettings();
+
   const doc = {
     memberId: null,
     name: input.name,
     role: input.role,
     category: input.category,
     email: input.email,
+    tenure: openForSubmissions,
     socials: toSocials(input),
     imageUrl: extra.imageUrl,
     note: input.note ?? '',
@@ -328,6 +363,7 @@ export async function approveSubmission(
 
   const role = overrides.role ?? existing.role;
   const socials = existing.socials ?? {};
+  const tenure = overrides.tenure ?? existing.tenure;
 
   const { member, previousImage } = await withTransaction(async (session) => {
     if (linked) {
@@ -335,6 +371,7 @@ export async function approveSubmission(
         name: existing.name,
         role,
         category: existing.category,
+        tenure,
         socials,
         imageUrl: existing.imageUrl,
         ...(overrides.slug ? { slug: overrides.slug } : {}),
@@ -348,8 +385,8 @@ export async function approveSubmission(
       return { member: updated, previousImage: linked.image ?? null };
     }
 
-    const slug = overrides.slug ?? (await availableSlug(slugify(existing.name), session));
-    const accent = overrides.accent ?? (await balancedAccent(session));
+    const slug = overrides.slug ?? (await availableSlug(slugify(existing.name), tenure, session));
+    const accent = overrides.accent ?? (await balancedAccent(tenure, session));
 
     const created = await createTeamMember(
       {
@@ -358,6 +395,7 @@ export async function approveSubmission(
         role,
         category: existing.category,
         accent,
+        tenure,
         imageUrl: existing.imageUrl,
         socials,
         sortOrder: overrides.sortOrder ?? 0,

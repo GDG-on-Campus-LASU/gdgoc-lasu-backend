@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { COLLECTIONS, getCollection, isDuplicateKey } from '../../db.js';
 import { ConflictError } from '../../lib/errors.js';
 import { accentColor, accentGlow, ACCENTS } from '../../lib/accents.js';
+import { getTenureSettings, tenure as tenureSchema } from '../tenure/repo.js';
 
 export const TEAM_CATEGORIES = ['leads', 'technical', 'design', 'programs', 'outreach'] as const;
 export type TeamCategory = (typeof TEAM_CATEGORIES)[number];
@@ -47,6 +48,8 @@ export interface TeamMemberSeed {
 export interface TeamMember {
   id: string;
   slug: string;
+  /** The academic session this person served in, e.g. "2025/2026". */
+  tenure: string;
   name: string;
   role: string;
   category: string;
@@ -97,6 +100,11 @@ const teamMemberFields = z
     role: z.string().trim().min(1).max(160),
     category: z.enum(TEAM_CATEGORIES),
     accent: z.enum(ACCENTS),
+    /**
+     * Optional on create: it defaults to the session currently open for
+     * submissions, which is what adding somebody almost always means.
+     */
+    tenure: tenureSchema.optional(),
     // Either an uploaded Cloudinary URL or a /public path from the original import.
     imageUrl: z.string().trim().max(1000).nullable().optional(),
     socials: socialsSchema.optional(),
@@ -127,6 +135,7 @@ export type TeamMemberInput = z.infer<typeof teamMemberFields>;
 export interface TeamDoc {
   _id: ObjectId;
   slug: string;
+  tenure: string;
   name: string;
   role: string;
   category: string;
@@ -143,6 +152,7 @@ function fromDoc(doc: TeamDoc): TeamMember {
   return {
     id: doc._id.toHexString(),
     slug: doc.slug,
+    tenure: doc.tenure,
     name: doc.name,
     role: doc.role,
     category: doc.category,
@@ -168,21 +178,56 @@ function toObjectId(id: string): ObjectId | null {
 
 // ── reads ───────────────────────────────────────────────────────────────────
 
-/** Published members in display order. */
-export async function getTeamMembers(): Promise<TeamMember[]> {
+/**
+ * How a read picks a session.
+ *
+ * `tenure: null` means every session, which is what `?tenure=all` resolves to.
+ * Omitting the option entirely is not the same as null — callers are expected
+ * to have resolved the filter already, and defaulting silently to "everything"
+ * would put two committees on the team page at once.
+ */
+export interface TenureScope {
+  tenure: string | null;
+}
+
+function scoped(scope: TenureScope): Record<string, unknown> {
+  return scope.tenure === null ? {} : { tenure: scope.tenure };
+}
+
+/** Published members of one session, in display order. */
+export async function getTeamMembers(scope: TenureScope): Promise<TeamMember[]> {
   const docs = await (await team())
-    .find({ published: true })
-    .sort({ sortOrder: 1, name: 1 })
+    .find({ ...scoped(scope), published: true })
+    // Across sessions, newest first, so an "all" listing does not interleave
+    // two committees.
+    .sort({ tenure: -1, sortOrder: 1, name: 1 })
     .toArray();
   return docs.map(fromDoc);
 }
 
-export async function getTeamMembersByCategory(category: TeamCategory): Promise<TeamMember[]> {
-  return (await getTeamMembers()).filter((m) => m.category === category);
+export async function getTeamMembersByCategory(
+  category: TeamCategory,
+  scope: TenureScope,
+): Promise<TeamMember[]> {
+  return (await getTeamMembers(scope)).filter((m) => m.category === category);
 }
 
-export async function getTeamMemberBySlug(slug: string): Promise<TeamMember | null> {
-  const doc = await (await team()).findOne({ slug });
+/**
+ * One member by slug, within a session.
+ *
+ * A slug is unique per tenure, not globally — somebody serving two years is
+ * two documents with the same slug — so an unscoped lookup has to choose. It
+ * takes the most recent session the slug appears in, which is the person the
+ * site is currently about.
+ */
+export async function getTeamMemberBySlug(
+  slug: string,
+  scope: TenureScope,
+): Promise<TeamMember | null> {
+  const doc = await (await team()).findOne(
+    { ...scoped(scope), slug },
+    { sort: { tenure: -1 } },
+  );
   return doc ? fromDoc(doc) : null;
 }
 
@@ -207,6 +252,9 @@ export async function createTeamMember(
   const now = new Date();
   const doc = {
     slug: input.slug,
+    // Adding somebody by hand almost always means the session being collected,
+    // not the one the site is currently showing.
+    tenure: input.tenure ?? (await getTenureSettings()).openForSubmissions,
     name: input.name,
     role: input.role,
     category: input.category,
@@ -224,7 +272,9 @@ export async function createTeamMember(
     return fromDoc({ ...doc, _id: result.insertedId });
   } catch (error) {
     if (isDuplicateKey(error)) {
-      throw new ConflictError(`A record with the slug "${input.slug}" already exists.`);
+      throw new ConflictError(
+        `A member with the slug "${input.slug}" already exists in ${doc.tenure}.`,
+      );
     }
     throw error;
   }
@@ -247,6 +297,7 @@ export async function updateTeamMember(
 
   const fields: Partial<TeamDoc> = {};
   if (patch.slug !== undefined) fields.slug = patch.slug;
+  if (patch.tenure !== undefined) fields.tenure = patch.tenure;
   if (patch.name !== undefined) fields.name = patch.name;
   if (patch.role !== undefined) fields.role = patch.role;
   if (patch.category !== undefined) fields.category = patch.category;
@@ -266,8 +317,10 @@ export async function updateTeamMember(
     );
     return doc ? fromDoc(doc) : null;
   } catch (error) {
-    if (isDuplicateKey(error) && patch.slug) {
-      throw new ConflictError(`A record with the slug "${patch.slug}" already exists.`);
+    if (isDuplicateKey(error) && (patch.slug || patch.tenure)) {
+      throw new ConflictError(
+        `A member with that slug already exists in ${patch.tenure ?? 'that session'}.`,
+      );
     }
     throw error;
   }
