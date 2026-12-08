@@ -11,6 +11,7 @@ import { corsOrigins } from './env.js';
 import { errorHandler, notFoundHandler } from './middleware/errors.js';
 import { rateLimit } from './middleware/rateLimit.js';
 import { teamRouter } from './modules/team/routes.js';
+import { submissionsRouter } from './modules/team/submissions.routes.js';
 import { eventsRouter } from './modules/events/routes.js';
 import { postsRouter } from './modules/posts/routes.js';
 import { uploadsRouter } from './modules/uploads/routes.js';
@@ -49,6 +50,13 @@ export function createApp(): Express {
   app.use(rateLimit({ windowMs: 60_000, max: 240 }));
 
   app.use('/health', healthRouter);
+
+  /**
+   * Before /team, and it has to stay that way: `/team/:id` accepts a slug, so
+   * the team router would match /team/submissions and look for a member whose
+   * slug is "submissions".
+   */
+  app.use('/team/submissions', submissionsRouter);
   app.use('/team', teamRouter);
   app.use('/events', eventsRouter);
   app.use('/posts', postsRouter);
@@ -57,7 +65,7 @@ export function createApp(): Express {
   app.get('/', (_req, res) => {
     res.json({
       name: 'gdgoc-lasu-api',
-      endpoints: ['/health', '/team', '/events', '/posts', '/uploads'],
+      endpoints: ['/health', '/team', '/team/submissions', '/events', '/posts', '/uploads'],
     });
   });
 

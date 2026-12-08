@@ -3,13 +3,14 @@
  *
  * Error policy: the caller gets a stable `{ error, details? }` body and
  * nothing about our internals. Unexpected exceptions are logged server-side
- * and answered with a bare 500 — Postgres errors carry table, column and
- * sometimes row values, none of which belongs in a public response.
+ * and answered with a bare 500 — driver errors carry collection names, index
+ * definitions and sometimes the offending document, none of which belongs in
+ * a public response.
  */
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { ZodError } from 'zod';
 import { HttpError } from '../lib/errors.js';
-import { MissingDatabaseUrlError, isMalformedInput, isUniqueViolation } from '../db.js';
+import { MissingDatabaseUriError, isDuplicateKey, isMalformedId } from '../db.js';
 
 export interface ErrorBody {
   error: string;
@@ -40,20 +41,20 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
     return;
   }
 
-  if (error instanceof MissingDatabaseUrlError) {
-    console.error('[api] DATABASE_URL is not configured');
+  if (error instanceof MissingDatabaseUriError) {
+    console.error('[api] MONGODB_URI is not configured');
     res.status(503).json({ error: 'The database is not configured on this deployment.' });
     return;
   }
 
-  if (isUniqueViolation(error)) {
+  if (isDuplicateKey(error)) {
     res.status(409).json({ error: 'That record already exists.' });
     return;
   }
 
-  // A malformed UUID in a path means the row cannot exist, which is a 404 to
-  // the caller rather than a database error.
-  if (isMalformedInput(error)) {
+  // A malformed document id in a path means the record cannot exist, which is
+  // a 404 to the caller rather than a database error.
+  if (isMalformedId(error)) {
     res.status(404).json({ error: 'Not found.' });
     return;
   }

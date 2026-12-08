@@ -1,7 +1,7 @@
 # gdgoc-lasu-api
 
 Content API for the GDGOC LASU website: the team directory, events and blog
-posts. Postgres for the records, Vercel Blob for images.
+posts. MongoDB for the records, Cloudinary for images.
 
 It is a plain Express app. The website is a separate project and talks to this
 one over HTTP.
@@ -11,20 +11,22 @@ one over HTTP.
 ```bash
 npm install
 cp .env.example .env     # then fill in the values it documents
-npm run db:setup         # create the tables, load the starting content
+npm run db:setup         # create the collections and indexes, load content
 npm run dev              # http://localhost:4000
 ```
 
-`npm run db:setup` is migrate + seed, and both are safe to re-run: migrations
-are applied once each and recorded, and seeding inserts only what is missing.
-Once the committee is editing through the API, `src/seed/*` is a historical
-snapshot — re-running the seeder will not revert anyone's edits. Use
-`npm run db:seed -- --force` only if you genuinely want the seed files to win.
+`npm run db:setup` is `db:indexes` + `db:seed`, and both are safe to re-run.
+`db:indexes` declares the collections, validators and indexes in
+[db/schema.mjs](db/schema.mjs), so re-running it is also how you update one.
+Seeding inserts only what is missing: once the committee is editing through the
+API, `src/seed/*` is a historical snapshot and re-running the seeder will not
+revert anyone's edits. Use `npm run db:seed -- --force` only if you genuinely
+want the seed files to win.
 
-Required environment: `DATABASE_URL`, `ADMIN_API_TOKEN`. For uploads you also
-need `BLOB_READ_WRITE_TOKEN` from a **public** Blob store. For browser clients,
-set `CORS_ORIGINS`. See [.env.example](.env.example) — every variable is
-documented there with why it exists.
+Required environment: `MONGODB_URI`, `ADMIN_API_TOKEN`. For uploads you also
+need `CLOUDINARY_URL`. For browser clients, set `CORS_ORIGINS`. See
+[.env.example](.env.example) — every variable is documented there with why it
+exists.
 
 ## How it is laid out
 
@@ -32,19 +34,22 @@ documented there with why it exists.
 api/index.ts            Vercel entry point: exports the Express app
 src/server.ts           local listener
 src/app.ts              builds the app: CORS, JSON, rate limit, routers
-src/db.ts               the Postgres pool
+src/db.ts               the MongoDB client and collection handles
 src/env.ts              .env loading, CORS origins, port
 src/lib/                errors, uploads, markdown helpers, accents, dates
 src/middleware/          auth, error mapping, rate limit, async wrapper
 src/modules/<name>/
-  repo.ts               validation schemas + SQL for that resource
+  repo.ts               validation schemas + queries for that resource
   routes.ts             the HTTP layer for that resource
+src/modules/team/
+  submissions.repo.ts   the public submission queue
+  submissions.routes.ts mounted BEFORE /team — see the note in app.ts
 src/seed/               starting content, read only by scripts/seed.mjs
-db/migrations/          append-only .sql, applied in filename order
-scripts/                migrate.mjs, seed.mjs
+db/schema.mjs           collections, JSON Schema validators, indexes
+scripts/                indexes.mjs, seed.mjs
 ```
 
-Two rules keep this navigable: SQL lives only in `repo.ts` files, and HTTP
+Two rules keep this navigable: queries live only in `repo.ts` files, and HTTP
 concerns live only in `routes.ts` files. A route never writes a query; a repo
 never knows about a request.
 
@@ -71,8 +76,18 @@ Reads are public. Writes need `Authorization: Bearer $ADMIN_API_TOKEN`.
 | GET | `/posts/{slug}?source=1` | ✓ | Raw Markdown, for an edit form |
 | PATCH | `/posts/{slug}` | ✓ | |
 | DELETE | `/posts/{slug}` | ✓ | |
+| POST | `/team/submissions` | – | **Public.** multipart; the only unauthenticated write |
+| GET | `/team/submissions` | ✓ | `?status=pending\|approved\|rejected\|all` |
+| GET | `/team/submissions/{id}` | ✓ | |
+| POST | `/team/submissions/{id}/approve` | ✓ | Creates or updates the member |
+| POST | `/team/submissions/{id}/reject` | ✓ | Deletes the submitted photo |
+| DELETE | `/team/submissions/{id}` | ✓ | Hard delete, for spam |
 | GET | `/uploads` | – | The current limits |
 | POST | `/uploads` | ✓ | multipart `file`, optional `prefix` |
+
+A team member can be addressed by either identifier. The id is a 24-character
+hex ObjectId (`6752f1a9c3d4e5f607182930`); events and posts are keyed by their
+slug, which is also what the website links to.
 
 Errors are always `{ "error": "..." }`, with `details` on a validation failure:
 `400` invalid, `401` missing or wrong token, `404` no such record, `409`
@@ -81,8 +96,9 @@ duplicate, `429` rate limited, `503` not configured.
 ### PATCH replaces, it does not merge
 
 Send only the fields you want to change — but a field you do send is written
-whole. `socials` is one JSON column, so patching it replaces every link rather
-than merging into the existing set. Send the complete object you want stored.
+whole. `socials` is one embedded object, so patching it replaces every link
+rather than merging into the existing set. Send the complete object you want
+stored.
 
 An empty `PATCH {}` is a `400`, not a silent no-op.
 
@@ -97,7 +113,7 @@ curl -X POST "$SITE/uploads" \
   -H "Authorization: Bearer $TOKEN" \
   -F "file=@/path/to/photo.jpg" \
   --form-string prefix=team
-# -> {"url":"https://....public.blob.vercel-storage.com/team/photo-abc123.jpg", ...}
+# -> {"url":"https://res.cloudinary.com/<cloud>/image/upload/v1/team/photo-abc123.jpg", ...}
 
 # 2. Create the record, pointing at the returned URL
 curl -X POST "$SITE/team" \
@@ -109,19 +125,95 @@ curl -X POST "$SITE/team" \
     "role": "Technical Team",
     "category": "technical",
     "accent": "green",
-    "imageUrl": "https://....public.blob.vercel-storage.com/team/photo-abc123.jpg",
+    "imageUrl": "https://res.cloudinary.com/<cloud>/image/upload/v1/team/photo-abc123.jpg",
     "socials": { "github": "https://github.com/ada" }
   }'
 ```
 
 Upload and record are two steps on purpose: a failed upload leaves no
-half-written row, and a failed write leaves only an unreferenced blob.
-Replacing or deleting a member's photo deletes the old blob automatically.
+half-written document, and a failed write leaves only an unreferenced image.
+Replacing or deleting a member's photo deletes the old Cloudinary asset
+automatically — the public id is read back out of the stored URL, so only the
+URL has to be kept.
 
 Images must be JPEG, PNG, WebP, GIF or AVIF, at most 6 MB. The type is
 determined by reading the file's leading bytes, not by trusting its name or
-declared Content-Type, and the stored extension comes from what was actually
-found — so `avatar.jpg.html` cannot end up served as HTML.
+declared Content-Type; the upload is pinned to Cloudinary's `image` resource
+type and the delivery extension comes from what was actually found — so
+`avatar.jpg.html` cannot end up served as HTML.
+
+## Team submissions
+
+A committee member fills in their own profile at `/team/submit` on the website
+instead of someone editing `src/seed/team.ts` by hand. A submission is **not** a
+team member: it lands in a pending queue and a lead publishes it.
+
+That separation is the point. A member slug is unique, so letting the form write
+into `team_members` would mean the first spammer to submit "ada-lovelace" blocks
+the real Ada from ever claiming it. `team_members` documents are trusted — they
+are what the site renders — so mixing unreviewed input in would make every
+future query responsible for remembering `published`, and one forgotten filter
+publishes spam. A submission also carries things a member record should not
+keep: the submitter's email, a note to the leads, a review decision.
+
+Submitters cannot set a `slug` or an `accent`. A slug is a URL the leads own and
+an accent is a design decision, so both are assigned at approval — the slug
+derived from the name (`-2`, `-3` on collision) and the accent chosen to keep
+the four brand colours balanced, unless a lead overrides either.
+
+```bash
+# Approve, taking the derived slug and a balanced accent
+curl -X POST "$SITE/team/submissions/$ID/approve" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}'
+
+# Or decide for yourself
+curl -X POST "$SITE/team/submissions/$ID/approve" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{ "slug": "ada-lovelace", "accent": "green", "role": "Technical Lead" }'
+```
+
+Approval writes the member and marks the submission in **one transaction** —
+a member created without the submission being marked approved could be approved
+again, putting the same person on the team page twice. The photo moves from
+`submissions/` to `team/` just after the transaction commits, so the worst
+failure leaves an approved member whose photo is still filed under
+`submissions/`, which still serves.
+
+Three things guard the public endpoint: a hidden honeypot field (answered with
+`201` as though it worked, because a `400` tells a bot which field caught it),
+a 5-per-hour-per-IP limit on top of the global one, and a unique index that
+permits one pending submission per email address.
+
+### Personal data
+
+`email` and `submitterIp` never appear in a public response — `GET /team` and
+`GET /team/{id}` are checked for it in the smoke suite. Approval copies the
+name, role, category, socials and photo across, not the email, and clears
+`submitterIp` since it was only ever there for rate limiting. A rejected
+submission deletes itself after **30 days**, enforced by a TTL index rather
+than left as a policy nobody remembers to run. The email is never logged.
+
+## Checking it works
+
+```bash
+npm run smoke
+```
+
+Runs every endpoint against the real database and the real Cloudinary account
+named in `.env`: CRUD on all three resources, the auth and validation refusals,
+Markdown sanitisation, draft visibility, event ordering, both rate limits, the
+submission → review → approve/reject flow, and the upload → attach → replace →
+delete cycle including whether the replaced image really left Cloudinary.
+
+Safe to run anywhere, including against live content. Every record it creates is
+prefixed `zz-smoke-` and deleted again in a `finally`, every image it uploads is
+removed, and nothing it asserts depends on the seed content being present. To
+keep it off your real data entirely, point it at a scratch database:
+
+```bash
+MONGODB_DB=gdg-lasu-db-smoke npm run db:indexes   # once, so the validators exist
+MONGODB_DB=gdg-lasu-db-smoke npm run smoke
+```
 
 ## Deploying to Vercel
 
@@ -133,10 +225,18 @@ vercel --prod
 `vercel.json` rewrites every path to `api/index.ts`, so one function serves the
 whole API and Express does the routing — the same code that runs locally.
 
-Set `DATABASE_URL`, `ADMIN_API_TOKEN`, `BLOB_READ_WRITE_TOKEN` and
-`CORS_ORIGINS` under Project → Settings → Environment Variables. Use the
-**pooled** Postgres host (the one with `-pooler`): each serverless instance
-opens its own pool, and an unpooled host runs out of connections under load.
+Set `MONGODB_URI`, `ADMIN_API_TOKEN`, `CLOUDINARY_URL` and `CORS_ORIGINS`
+under Project → Settings → Environment Variables.
+
+Two things to get right on Atlas:
+
+- **Network access.** A Vercel function has no fixed IP, so either allow
+  `0.0.0.0/0` and rely on the database user's password, or use static egress
+  IPs if your plan provides them. A connection that hangs until it times out is
+  usually this.
+- **Connections.** Each instance opens its own pool (5 by default,
+  `DATABASE_POOL_MAX`), and a shared-tier cluster caps the total at 500. The
+  client is cached per instance so a warm function reuses its sockets.
 
 ## Connecting the website
 
@@ -161,6 +261,13 @@ every successful write; with the variable unset it is a no-op.
 - **Post HTML is sanitised here**, centrally, so every client inherits the
   protection instead of each having to remember it. Markdown is what gets
   stored, so a fix to the sanitiser applies retroactively to existing posts.
+- **Documents are schema-validated** by the collection validators in
+  [db/schema.mjs](db/schema.mjs), which is where the old SQL column types and
+  CHECK constraints went. One rule could not move there — JSON Schema cannot
+  compare two fields, so "an event's `endDate` is not before its `startDate`"
+  is enforced in `updateEvent()` instead.
+- **Image uploads go through this API**, so the Cloudinary secret stays
+  server-side and there is no unsigned upload preset for anyone to abuse.
 - **The rate limiter is a speed bump, not a control.** Its counters live in
   process memory, so on serverless each instance has its own. For a real limit,
   put a WAF or an external store in front.

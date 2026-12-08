@@ -1,14 +1,21 @@
 /**
  * Events content layer. Same contract as app/lib/team.ts: pages import from
- * here, never SQL, and never learn whether a row came from Postgres or seeds.
+ * here, never a query, and never learn whether a document came from MongoDB or
+ * seeds.
  *
  * `GdgEvent` keeps the field names the pages and calendar already use
- * (`date`, `time`, `color`) while the table stores `date_text`, `time_text`
- * and an accent name. The mapping lives in `fromRow`.
+ * (`date`, `time`, `color`) while the document stores `dateText`, `timeText`
+ * and an accent name. The mapping lives in `fromDoc`.
+ *
+ * `startDate`/`endDate` are stored as ISO day strings ("2026-03-14"), not BSON
+ * dates. A calendar day is not an instant: stored as a Date it acquires a
+ * midnight-UTC time that shifts the day for anyone reading it in another zone.
+ * Strings also compare and sort correctly in this format, which is all the
+ * calendar queries need.
  */
 import { z } from 'zod';
-import { getSql, isUniqueViolation } from '../../db.js';
-import { ConflictError } from '../../lib/errors.js';
+import { COLLECTIONS, getCollection, isDuplicateKey } from '../../db.js';
+import { ConflictError, HttpError } from '../../lib/errors.js';
 import { accentColor, ACCENTS } from '../../lib/accents.js';
 import { toIsoDay } from '../../lib/dates.js';
 
@@ -111,13 +118,6 @@ const eventFields = z.object({
   published: z.boolean().optional(),
 }).strict();
 
-/**
- * Mirrors the events_dates_ordered CHECK, so a bad range is a readable 400
- * instead of a Postgres constraint violation surfacing as a 500.
- *
- * Note this only catches a range sent in one request. Patching just
- * `startDate` to after an existing `endDate` is still caught by the database.
- */
 const datesOrdered = (e: { startDate?: string | null; endDate?: string | null }) =>
   !e.startDate || !e.endDate || e.endDate >= e.startDate;
 
@@ -131,10 +131,15 @@ export const eventInput = eventFields.refine(datesOrdered, DATE_ORDER_ISSUE);
 
 /**
  * PATCH: every field optional, and `id` is not rewritable once set (it is the
- * primary key and /events anchors link to it).
+ * document key and /events anchors link to it).
  *
  * `highlights` and `cta` replace wholesale rather than merging — they are a
- * single column each, so there is no partial update to express.
+ * single field each, so there is no partial update to express.
+ *
+ * This refinement only catches a bad range sent in one request. Patching just
+ * `startDate` to after an existing `endDate` is caught in `updateEvent`, which
+ * compares against the stored document — MongoDB's schema validation cannot
+ * compare two fields to each other, so the old SQL CHECK lives in code now.
  */
 export const eventPatch = eventFields
   .omit({ id: true })
@@ -146,98 +151,113 @@ export type EventInput = z.infer<typeof eventFields>;
 
 // ── mapping ─────────────────────────────────────────────────────────────────
 
-interface EventRow {
-  id: string;
+/** The stored document. `_id` is the human-readable event id. */
+export interface EventDoc {
+  _id: string;
   title: string;
   label: string;
   summary: string;
-  date_text: string;
-  date_note: string;
-  start_date: Date | null;
-  end_date: Date | null;
-  time_text: string | null;
+  dateText: string;
+  dateNote: string;
+  startDate: string | null;
+  endDate: string | null;
+  timeText: string | null;
   duration: string;
   format: string;
   venue: string;
   seats: string;
   accent: string;
   highlights: string[];
-  cta_label: string;
-  cta_href: string;
+  cta: { label: string; href: string };
+  sortOrder: number;
+  published: boolean;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
-function fromRow(row: EventRow): GdgEvent {
+function fromDoc(doc: EventDoc): GdgEvent {
   return {
-    id: row.id,
-    title: row.title,
-    label: row.label,
-    summary: row.summary,
-    date: row.date_text,
-    dateNote: row.date_note,
-    startDate: toIsoDay(row.start_date),
-    endDate: toIsoDay(row.end_date),
-    time: row.time_text ?? undefined,
-    duration: row.duration,
-    format: row.format,
-    venue: row.venue,
-    seats: row.seats,
-    color: accentColor(row.accent),
-    highlights: row.highlights ?? [],
-    cta: { label: row.cta_label, href: row.cta_href },
+    id: doc._id,
+    title: doc.title,
+    label: doc.label,
+    summary: doc.summary,
+    date: doc.dateText,
+    dateNote: doc.dateNote,
+    startDate: toIsoDay(doc.startDate),
+    endDate: toIsoDay(doc.endDate),
+    time: doc.timeText ?? undefined,
+    duration: doc.duration,
+    format: doc.format,
+    venue: doc.venue,
+    seats: doc.seats,
+    color: accentColor(doc.accent),
+    highlights: doc.highlights ?? [],
+    cta: { label: doc.cta?.label ?? '', href: doc.cta?.href ?? '#' },
   };
 }
+
+const events = () => getCollection<EventDoc>(COLLECTIONS.events);
 
 // ── reads ───────────────────────────────────────────────────────────────────
 
 export async function getEvents(): Promise<GdgEvent[]> {
+  /**
+   * The old query ended `ORDER BY sort_order, start_date ASC NULLS LAST`. In
+   * BSON sort order null comes *first* ascending, so a dateless programme
+   * would jump to the top of the list. `_undated` restores "nulls last"
+   * without changing the stored documents.
+   */
+  const docs = await (await events())
+    .aggregate<EventDoc>([
+      { $match: { published: true } },
+      { $addFields: { _undated: { $cond: [{ $ifNull: ['$startDate', false] }, 0, 1] } } },
+      { $sort: { sortOrder: 1, _undated: 1, startDate: 1, title: 1 } },
+      { $unset: '_undated' },
+    ])
+    .toArray();
 
-  const sql = getSql();
-  const rows = await sql<EventRow[]>`
-    SELECT id, title, label, summary, date_text, date_note, start_date, end_date,
-           time_text, duration, format, venue, seats, accent, highlights, cta_label, cta_href
-    FROM events
-    WHERE published = true
-    ORDER BY sort_order ASC, start_date ASC NULLS LAST, title ASC
-  `;
-  return rows.map(fromRow);
+  return docs.map(fromDoc);
 }
 
 export async function getEventById(id: string): Promise<GdgEvent | null> {
-
-  const sql = getSql();
-  const [row] = await sql<EventRow[]>`
-    SELECT id, title, label, summary, date_text, date_note, start_date, end_date,
-           time_text, duration, format, venue, seats, accent, highlights, cta_label, cta_href
-    FROM events WHERE id = ${id} LIMIT 1
-  `;
-  return row ? fromRow(row) : null;
+  const doc = await (await events()).findOne({ _id: id });
+  return doc ? fromDoc(doc) : null;
 }
 
 // ── writes ──────────────────────────────────────────────────────────────────
 
 export async function createEvent(input: EventInput): Promise<GdgEvent> {
-  const sql = getSql();
+  const now = new Date();
+  const doc: EventDoc = {
+    _id: input.id,
+    title: input.title,
+    label: input.label,
+    summary: input.summary,
+    dateText: input.dateText,
+    dateNote: input.dateNote ?? '',
+    startDate: input.startDate ?? null,
+    endDate: input.endDate ?? null,
+    timeText: input.timeText ?? null,
+    duration: input.duration ?? '',
+    format: input.format ?? '',
+    venue: input.venue ?? '',
+    seats: input.seats ?? '',
+    accent: input.accent,
+    highlights: input.highlights ?? [],
+    cta: { label: input.cta.label, href: input.cta.href },
+    sortOrder: input.sortOrder ?? 0,
+    published: input.published ?? true,
+    createdAt: now,
+    updatedAt: now,
+  };
+
   try {
-    const [row] = await sql<EventRow[]>`
-      INSERT INTO events
-        (id, title, label, summary, date_text, date_note, start_date, end_date, time_text,
-         duration, format, venue, seats, accent, highlights, cta_label, cta_href,
-         sort_order, published)
-      VALUES (
-        ${input.id}, ${input.title}, ${input.label}, ${input.summary}, ${input.dateText},
-        ${input.dateNote ?? ''}, ${input.startDate ?? null}, ${input.endDate ?? null},
-        ${input.timeText ?? null}, ${input.duration ?? ''}, ${input.format ?? ''}, ${input.venue ?? ''},
-        ${input.seats ?? ''}, ${input.accent}, ${input.highlights ?? []}, ${input.cta.label},
-        ${input.cta.href}, ${input.sortOrder ?? 0}, ${input.published ?? true}
-      )
-      RETURNING id, title, label, summary, date_text, date_note, start_date, end_date,
-                time_text, duration, format, venue, seats, accent, highlights,
-                cta_label, cta_href
-    `;
-    if (!row) throw new Error('INSERT returned no row');
-    return fromRow(row);
+    await (await events()).insertOne(doc);
+    return fromDoc(doc);
   } catch (error) {
-    if (isUniqueViolation(error)) throw new ConflictError(`An event with the id "${input.id}" already exists.`);
+    if (isDuplicateKey(error)) {
+      throw new ConflictError(`An event with the id "${input.id}" already exists.`);
+    }
     throw error;
   }
 }
@@ -246,44 +266,52 @@ export async function updateEvent(
   id: string,
   patch: Partial<EventInput>,
 ): Promise<GdgEvent | null> {
-  const sql = getSql();
+  const collection = await events();
 
-  const columns: Record<string, unknown> = {};
-  if (patch.title !== undefined) columns.title = patch.title;
-  if (patch.label !== undefined) columns.label = patch.label;
-  if (patch.summary !== undefined) columns.summary = patch.summary;
-  if (patch.dateText !== undefined) columns.date_text = patch.dateText;
-  if (patch.dateNote !== undefined) columns.date_note = patch.dateNote;
-  if (patch.startDate !== undefined) columns.start_date = patch.startDate;
-  if (patch.endDate !== undefined) columns.end_date = patch.endDate;
-  if (patch.timeText !== undefined) columns.time_text = patch.timeText;
-  if (patch.duration !== undefined) columns.duration = patch.duration;
-  if (patch.format !== undefined) columns.format = patch.format;
-  if (patch.venue !== undefined) columns.venue = patch.venue;
-  if (patch.seats !== undefined) columns.seats = patch.seats;
-  if (patch.accent !== undefined) columns.accent = patch.accent;
-  if (patch.highlights !== undefined) columns.highlights = patch.highlights;
-  if (patch.cta !== undefined) {
-    columns.cta_label = patch.cta.label;
-    columns.cta_href = patch.cta.href;
+  const existing = await collection.findOne({ _id: id });
+  if (!existing) return null;
+
+  // The range has to be checked against what is already stored: a patch that
+  // moves only one end can still invert the range, and no database-level
+  // constraint is watching for it any more.
+  const startDate = patch.startDate !== undefined ? patch.startDate : existing.startDate;
+  const endDate = patch.endDate !== undefined ? patch.endDate : existing.endDate;
+  if (startDate && endDate && endDate < startDate) {
+    throw new HttpError(400, 'Validation failed.', [
+      { path: 'endDate', message: 'endDate must be on or after startDate' },
+    ]);
   }
-  if (patch.sortOrder !== undefined) columns.sort_order = patch.sortOrder;
-  if (patch.published !== undefined) columns.published = patch.published;
 
-  if (Object.keys(columns).length === 0) return getEventById(id);
+  const fields: Partial<EventDoc> = {};
+  if (patch.title !== undefined) fields.title = patch.title;
+  if (patch.label !== undefined) fields.label = patch.label;
+  if (patch.summary !== undefined) fields.summary = patch.summary;
+  if (patch.dateText !== undefined) fields.dateText = patch.dateText;
+  if (patch.dateNote !== undefined) fields.dateNote = patch.dateNote;
+  if (patch.startDate !== undefined) fields.startDate = patch.startDate;
+  if (patch.endDate !== undefined) fields.endDate = patch.endDate;
+  if (patch.timeText !== undefined) fields.timeText = patch.timeText;
+  if (patch.duration !== undefined) fields.duration = patch.duration;
+  if (patch.format !== undefined) fields.format = patch.format;
+  if (patch.venue !== undefined) fields.venue = patch.venue;
+  if (patch.seats !== undefined) fields.seats = patch.seats;
+  if (patch.accent !== undefined) fields.accent = patch.accent;
+  if (patch.highlights !== undefined) fields.highlights = patch.highlights;
+  if (patch.cta !== undefined) fields.cta = { label: patch.cta.label, href: patch.cta.href };
+  if (patch.sortOrder !== undefined) fields.sortOrder = patch.sortOrder;
+  if (patch.published !== undefined) fields.published = patch.published;
 
-  const [row] = await sql<EventRow[]>`
-    UPDATE events SET ${sql(columns)}
-    WHERE id = ${id}
-    RETURNING id, title, label, summary, date_text, date_note, start_date, end_date,
-              time_text, duration, format, venue, seats, accent, highlights,
-              cta_label, cta_href
-  `;
-  return row ? fromRow(row) : null;
+  if (Object.keys(fields).length === 0) return fromDoc(existing);
+
+  const doc = await collection.findOneAndUpdate(
+    { _id: id },
+    { $set: fields, $currentDate: { updatedAt: true } },
+    { returnDocument: 'after' },
+  );
+  return doc ? fromDoc(doc) : null;
 }
 
 export async function deleteEvent(id: string): Promise<boolean> {
-  const sql = getSql();
-  const rows = await sql`DELETE FROM events WHERE id = ${id} RETURNING id`;
-  return rows.length > 0;
+  const result = await (await events()).deleteOne({ _id: id });
+  return result.deletedCount > 0;
 }

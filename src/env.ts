@@ -5,7 +5,7 @@
  * from disk. Locally we parse .env ourselves rather than depend on dotenv —
  * it is a dozen lines and keeps the dependency list honest.
  *
- * Values already present in process.env always win, so `DATABASE_URL=... npm
+ * Values already present in process.env always win, so `MONGODB_URI=... npm
  * run dev` overrides the file without editing it.
  */
 import fs from 'node:fs';

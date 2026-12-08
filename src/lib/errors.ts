@@ -37,10 +37,9 @@ export class UploadRejectedError extends HttpError {
 }
 
 /**
- * The Blob store itself is wrong or unreachable — not the caller's fault, so
- * 503 rather than 400. The usual cause is an access-mode mismatch: a store
- * created with private access refuses the public uploads that team photos
- * need, and a store's access mode is fixed at creation.
+ * The image store itself is misconfigured or unreachable — not the caller's
+ * fault, so 503 rather than 400. The usual cause is missing or wrong
+ * Cloudinary credentials on the deployment.
  */
 export class UploadStoreError extends HttpError {
   constructor(message: string) {

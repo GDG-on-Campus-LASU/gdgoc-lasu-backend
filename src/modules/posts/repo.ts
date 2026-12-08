@@ -3,7 +3,7 @@
  *
  * Markdown is what gets stored; HTML is rendered on read. That ordering is
  * deliberate — a fix to the sanitiser then applies retroactively to every post
- * already in the table, which would not be true if rendered HTML were stored.
+ * already stored, which would not be true if rendered HTML were stored.
  *
  * SECURITY: clients drop `html` straight into a page (the website uses
  * dangerouslySetInnerHTML). Markdown permits raw HTML, so without the
@@ -19,10 +19,9 @@ import remarkGfm from 'remark-gfm';
 import remarkRehype from 'remark-rehype';
 import rehypeSanitize, { defaultSchema, type Options as SanitizeSchema } from 'rehype-sanitize';
 import rehypeStringify from 'rehype-stringify';
-import { getSql, isUniqueViolation } from '../../db.js';
+import { COLLECTIONS, getCollection, isDuplicateKey } from '../../db.js';
 import { ConflictError } from '../../lib/errors.js';
 import { toIsoDay } from '../../lib/dates.js';
-
 
 export interface PostMeta {
   slug: string;
@@ -106,7 +105,7 @@ const postFields = z
 
 export const postInput = postFields;
 
-/** PATCH: every field optional; `slug` is the primary key and is not movable. */
+/** PATCH: every field optional; `slug` is the document key and is not movable. */
 export const postPatch = postFields
   .omit({ slug: true })
   .partial()
@@ -116,63 +115,64 @@ export type PostInput = z.infer<typeof postFields>;
 
 // ── mapping ─────────────────────────────────────────────────────────────────
 
-interface PostRow {
-  slug: string;
+/**
+ * The stored document. `_id` is the slug.
+ *
+ * `publishedOn` is an ISO day string rather than a BSON date, for the same
+ * reason the event dates are: a publication day is a calendar day, and storing
+ * it as an instant shifts it across time zones. Descending sort puts missing
+ * dates last on its own, which is the ordering the listing wants.
+ */
+export interface PostDoc {
+  _id: string;
   title: string;
   excerpt: string;
-  published_on: Date | null;
+  publishedOn: string | null;
   author: string;
   category: string;
   tags: string[];
   markdown: string;
   draft: boolean;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
-function metaFromRow(row: PostRow): PostMeta {
+function metaFromDoc(doc: PostDoc): PostMeta {
   return {
-    slug: row.slug,
-    title: row.title,
-    excerpt: row.excerpt,
-    date: toIsoDay(row.published_on) ?? '',
-    author: row.author,
-    category: row.category,
-    tags: row.tags ?? [],
-    readingTime: estimateReadingTime(row.markdown),
-    draft: row.draft,
+    slug: doc._id,
+    title: doc.title,
+    excerpt: doc.excerpt,
+    date: toIsoDay(doc.publishedOn) ?? '',
+    author: doc.author,
+    category: doc.category,
+    tags: doc.tags ?? [],
+    readingTime: estimateReadingTime(doc.markdown),
+    draft: doc.draft,
   };
 }
 
-
-// ── file fallback (no DATABASE_URL) ─────────────────────────────────────────
+const posts = () => getCollection<PostDoc>(COLLECTIONS.posts);
 
 // ── reads ───────────────────────────────────────────────────────────────────
 
 /** Published posts, newest first. Drafts excluded unless `includeDrafts`. */
 export async function getAllPosts({ includeDrafts = false } = {}): Promise<PostMeta[]> {
-  const sql = getSql();
-  const rows = await sql<PostRow[]>`
-    SELECT slug, title, excerpt, published_on, author, category, tags, markdown, draft
-    FROM posts
-    WHERE ${includeDrafts ? sql`true` : sql`draft = false`}
-    ORDER BY published_on DESC NULLS LAST, title ASC
-  `;
-  return rows.map(metaFromRow);
+  const docs = await (await posts())
+    .find(includeDrafts ? {} : { draft: false })
+    .sort({ publishedOn: -1, title: 1 })
+    .toArray();
+  return docs.map(metaFromDoc);
 }
 
 export async function getPostBySlug(slug: string): Promise<Post | null> {
-  const sql = getSql();
-  const [row] = await sql<PostRow[]>`
-    SELECT slug, title, excerpt, published_on, author, category, tags, markdown, draft
-    FROM posts WHERE slug = ${slug} LIMIT 1
-  `;
-  return row ? { ...metaFromRow(row), html: renderMarkdown(row.markdown) } : null;
+  const doc = await (await posts()).findOne({ _id: slug });
+  return doc ? { ...metaFromDoc(doc), html: renderMarkdown(doc.markdown) } : null;
 }
 
 /** Every slug, drafts included, for sitemap or static-params use by clients. */
 export async function getAllSlugs(): Promise<string[]> {
-  const sql = getSql();
-  const rows = await sql<{ slug: string }[]>`SELECT slug FROM posts`;
-  return rows.map((r) => r.slug);
+  const docs = await (await posts()).find({}, { projection: { _id: 1 } }).toArray();
+  return docs.map((doc) => doc._id);
 }
 
 /** Distinct categories across published posts, most used first. */
@@ -199,60 +199,60 @@ export function formatPostDate(iso: string): string {
 // ── writes ──────────────────────────────────────────────────────────────────
 
 export async function createPost(input: PostInput): Promise<Post> {
-  const sql = getSql();
+  const now = new Date();
+  const doc: PostDoc = {
+    _id: input.slug,
+    title: input.title,
+    excerpt: input.excerpt ?? '',
+    publishedOn: input.date ?? null,
+    author: input.author ?? 'GDGOC LASU',
+    category: input.category ?? 'Updates',
+    tags: input.tags ?? [],
+    markdown: input.markdown,
+    draft: input.draft ?? false,
+    createdAt: now,
+    updatedAt: now,
+  };
+
   try {
-    const [row] = await sql<PostRow[]>`
-      INSERT INTO posts (slug, title, excerpt, published_on, author, category, tags, markdown, draft)
-      VALUES (
-        ${input.slug}, ${input.title}, ${input.excerpt ?? ''}, ${input.date ?? null},
-        ${input.author ?? 'GDGOC LASU'}, ${input.category ?? 'Updates'},
-        ${input.tags ?? []}, ${input.markdown}, ${input.draft ?? false}
-      )
-      RETURNING slug, title, excerpt, published_on, author, category, tags, markdown, draft
-    `;
-    if (!row) throw new Error('INSERT returned no row');
-    return { ...metaFromRow(row), html: renderMarkdown(row.markdown) };
+    await (await posts()).insertOne(doc);
+    return { ...metaFromDoc(doc), html: renderMarkdown(doc.markdown) };
   } catch (error) {
-    if (isUniqueViolation(error)) throw new ConflictError(`A record with the slug "${input.slug}" already exists.`);
+    if (isDuplicateKey(error)) {
+      throw new ConflictError(`A record with the slug "${input.slug}" already exists.`);
+    }
     throw error;
   }
 }
 
 export async function updatePost(slug: string, patch: Partial<PostInput>): Promise<Post | null> {
-  const sql = getSql();
+  const fields: Partial<PostDoc> = {};
+  if (patch.title !== undefined) fields.title = patch.title;
+  if (patch.excerpt !== undefined) fields.excerpt = patch.excerpt;
+  if (patch.date !== undefined) fields.publishedOn = patch.date;
+  if (patch.author !== undefined) fields.author = patch.author;
+  if (patch.category !== undefined) fields.category = patch.category;
+  if (patch.tags !== undefined) fields.tags = patch.tags;
+  if (patch.markdown !== undefined) fields.markdown = patch.markdown;
+  if (patch.draft !== undefined) fields.draft = patch.draft;
 
-  const columns: Record<string, unknown> = {};
-  if (patch.title !== undefined) columns.title = patch.title;
-  if (patch.excerpt !== undefined) columns.excerpt = patch.excerpt;
-  if (patch.date !== undefined) columns.published_on = patch.date;
-  if (patch.author !== undefined) columns.author = patch.author;
-  if (patch.category !== undefined) columns.category = patch.category;
-  if (patch.tags !== undefined) columns.tags = patch.tags;
-  if (patch.markdown !== undefined) columns.markdown = patch.markdown;
-  if (patch.draft !== undefined) columns.draft = patch.draft;
+  if (Object.keys(fields).length === 0) return getPostBySlug(slug);
 
-  if (Object.keys(columns).length === 0) return getPostBySlug(slug);
-
-  const [row] = await sql<PostRow[]>`
-    UPDATE posts SET ${sql(columns)}
-    WHERE slug = ${slug}
-    RETURNING slug, title, excerpt, published_on, author, category, tags, markdown, draft
-  `;
-  return row ? { ...metaFromRow(row), html: renderMarkdown(row.markdown) } : null;
+  const doc = await (await posts()).findOneAndUpdate(
+    { _id: slug },
+    { $set: fields, $currentDate: { updatedAt: true } },
+    { returnDocument: 'after' },
+  );
+  return doc ? { ...metaFromDoc(doc), html: renderMarkdown(doc.markdown) } : null;
 }
 
 export async function deletePost(slug: string): Promise<boolean> {
-  const sql = getSql();
-  const rows = await sql`DELETE FROM posts WHERE slug = ${slug} RETURNING slug`;
-  return rows.length > 0;
+  const result = await (await posts()).deleteOne({ _id: slug });
+  return result.deletedCount > 0;
 }
 
 /** The raw Markdown, for an edit form to load into a textarea. */
 export async function getPostSource(slug: string): Promise<(PostMeta & { markdown: string }) | null> {
-  const sql = getSql();
-  const [row] = await sql<PostRow[]>`
-    SELECT slug, title, excerpt, published_on, author, category, tags, markdown, draft
-    FROM posts WHERE slug = ${slug} LIMIT 1
-  `;
-  return row ? { ...metaFromRow(row), markdown: row.markdown } : null;
+  const doc = await (await posts()).findOne({ _id: slug });
+  return doc ? { ...metaFromDoc(doc), markdown: doc.markdown } : null;
 }

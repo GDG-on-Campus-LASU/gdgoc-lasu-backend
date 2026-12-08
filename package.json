@@ -12,17 +12,18 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/src/server.js",
     "typecheck": "tsc --noEmit",
-    "db:migrate": "node scripts/migrate.mjs",
+    "smoke": "npm run build && node scripts/smoke.mjs",
+    "db:indexes": "node scripts/indexes.mjs",
     "db:seed": "node scripts/seed.mjs",
-    "db:setup": "npm run db:migrate && npm run db:seed"
+    "db:setup": "npm run db:indexes && npm run db:seed"
   },
   "dependencies": {
-    "@vercel/blob": "^2.9.0",
+    "cloudinary": "^2.11.0",
     "cors": "^2.8.6",
     "express": "^5.3.0",
     "gray-matter": "^4.0.3",
+    "mongodb": "^7.10.0",
     "multer": "^2.5.0",
-    "postgres": "^4.2.0",
     "rehype-sanitize": "^6.0.0",
     "rehype-stringify": "^10.0.1",
     "remark-gfm": "^4.0.1",

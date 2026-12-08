@@ -13,8 +13,14 @@ import { requireAdmin } from '../../middleware/auth.js';
 import { UploadRejectedError } from '../../lib/errors.js';
 import { ALLOWED_IMAGE_TYPES, MAX_UPLOAD_BYTES, storeImage } from '../../lib/uploads.js';
 
-/** Folders a caller may write to. Anything else, including a path with "..", is refused. */
-const ALLOWED_PREFIXES = ['team', 'events', 'blog'] as const;
+/**
+ * Folders a caller may write to. Anything else, including a path with "..", is
+ * refused.
+ *
+ * `submissions` holds photos from the public submission form until a lead
+ * approves them, at which point the image is moved to `team`.
+ */
+const ALLOWED_PREFIXES = ['team', 'events', 'blog', 'submissions'] as const;
 
 /**
  * Memory storage, not disk: serverless filesystems are ephemeral, the 6 MB cap

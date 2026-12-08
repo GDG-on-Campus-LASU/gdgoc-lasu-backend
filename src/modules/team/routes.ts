@@ -1,9 +1,9 @@
 /**
  * /team — the committee directory.
  *
- * `:id` accepts either a UUID or a slug, so callers can use whichever they
- * hold. Clients that keep URLs (the website) have the slug; clients that keep
- * records (an admin UI) have the id.
+ * `:id` accepts either a document id or a slug, so callers can use whichever
+ * they hold. Clients that keep URLs (the website) have the slug; clients that
+ * keep records (an admin UI) have the id.
  */
 import { Router } from 'express';
 import { z } from 'zod';
@@ -27,11 +27,16 @@ import {
   type TeamMember,
 } from './repo.js';
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * A 24-character hex ObjectId. Slugs are lowercase words joined by hyphens, so
+ * the two forms cannot collide: a slug would need to be 24 hex characters with
+ * no hyphen.
+ */
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
 
 /** Resolve the `:id` segment, whichever form it is in. */
 async function findMember(idOrSlug: string): Promise<TeamMember | null> {
-  return UUID.test(idOrSlug) ? getTeamMemberById(idOrSlug) : getTeamMemberBySlug(idOrSlug);
+  return OBJECT_ID.test(idOrSlug) ? getTeamMemberById(idOrSlug) : getTeamMemberBySlug(idOrSlug);
 }
 
 const categoryQuery = z.enum(TEAM_CATEGORIES).optional();

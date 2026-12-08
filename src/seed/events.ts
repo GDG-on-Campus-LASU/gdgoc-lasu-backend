@@ -1,8 +1,8 @@
 /**
- * Seed data for the `events` table, plus the static format blurbs.
+ * Seed data for the `events` collection, plus the static format blurbs.
  *
  * `eventsSeed` is the input to `npm run db:seed` and nothing else. Requests
- * are served from Postgres via src/modules/events/repo.ts.
+ * are served from MongoDB via src/modules/events/repo.ts.
  *
  * The website's `eventFormats` blurbs are deliberately NOT here. They are page
  * copy describing the kinds of thing we run, not records anyone edits per
