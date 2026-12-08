@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.vercel/
+*.log
+
+# Secrets. .env.example is the only env file that belongs in git.
+.env
+.env.*
+!.env.example
+
+.DS_Store
