@@ -16,7 +16,28 @@ import { ConflictError } from '../../lib/errors.js';
 import { accentColor, accentGlow, ACCENTS } from '../../lib/accents.js';
 import { getTenureSettings, tenure as tenureSchema } from '../tenure/repo.js';
 
-export const TEAM_CATEGORIES = ['leads', 'technical', 'design', 'programs', 'outreach'] as const;
+/**
+ * The committee's teams, in the order the site lists them.
+ *
+ * `leads` is the campus leadership — Campus Lead and the Community Co-Leads —
+ * and is a category rather than a team so that those four are not filed under
+ * whichever team they also help with.
+ *
+ * This replaced a single `outreach` category that held three distinct teams at
+ * once: community management, content and mentorship. They were impossible to
+ * tell apart in a filter, and someone on the content team had no option that
+ * described them. Splitting them is what scripts/recategorise-outreach.mjs
+ * migrated the existing records for.
+ */
+export const TEAM_CATEGORIES = [
+  'leads',
+  'programs',
+  'technical',
+  'community',
+  'content',
+  'mentorship',
+  'design',
+] as const;
 export type TeamCategory = (typeof TEAM_CATEGORIES)[number];
 
 /**

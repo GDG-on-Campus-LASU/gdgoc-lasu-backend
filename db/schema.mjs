@@ -20,7 +20,17 @@
 import { TENURE_PATTERN } from '../src/lib/tenure.ts';
 
 const ACCENTS = ['blue', 'green', 'red', 'yellow'];
-const TEAM_CATEGORIES = ['leads', 'technical', 'design', 'programs', 'outreach'];
+// Keep in step with src/modules/team/repo.ts. The validator is the floor: it
+// refuses a bad category even when a write bypasses the API's zod schema.
+const TEAM_CATEGORIES = [
+  'leads',
+  'programs',
+  'technical',
+  'community',
+  'content',
+  'mentorship',
+  'design',
+];
 
 /** Lowercase words joined by single hyphens — the same rule the API validates. */
 const SLUG_PATTERN = '^[a-z0-9]+(?:-[a-z0-9]+)*$';
@@ -246,6 +256,16 @@ export const collections = [
           status: { enum: ['pending', 'approved', 'rejected'] },
           reviewNote: { bsonType: 'string', maxLength: 1000 },
           reviewedAt: { bsonType: ['date', 'null'] },
+          /**
+           * Which admin approved or rejected this, taken from their verified
+           * Google token — or the fixed label `api-token` when a script did it
+           * with the shared credential. Null until reviewed.
+           *
+           * A lead's address, so it is no more publishable than the
+           * submitter's: both live only on this collection, which only the
+           * admin routes read.
+           */
+          reviewedBy: { bsonType: ['string', 'null'], maxLength: 200 },
           // Set only when rejected, and only so the TTL index below can expire
           // the document. See the retention note on that index.
           rejectedAt: { bsonType: 'date' },

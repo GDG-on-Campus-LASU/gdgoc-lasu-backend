@@ -134,6 +134,7 @@ export interface SubmissionDoc {
   status: SubmissionStatus;
   reviewNote: string;
   reviewedAt: Date | null;
+  reviewedBy: string | null;
   rejectedAt?: Date;
   submitterIp: string | null;
   createdAt: Date;
@@ -143,9 +144,9 @@ export interface SubmissionDoc {
 /**
  * The admin view of a submission.
  *
- * `email` and `submitterIp` are in here, which is why every route that returns
- * this shape is behind the admin token. The public endpoint answers with
- * `{ submitted: true }` and never this.
+ * `email`, `submitterIp` and `reviewedBy` are in here, which is why every
+ * route that returns this shape is admin-only. The public endpoint answers
+ * with `{ submitted: true }` and never this.
  */
 export interface Submission {
   id: string;
@@ -162,6 +163,8 @@ export interface Submission {
   status: SubmissionStatus;
   reviewNote: string;
   reviewedAt: string | null;
+  /** The admin who reviewed it: their email, or `api-token` for a script. */
+  reviewedBy: string | null;
   submitterIp: string | null;
   createdAt: string;
   updatedAt: string;
@@ -182,6 +185,7 @@ function fromDoc(doc: SubmissionDoc): Submission {
     status: doc.status,
     reviewNote: doc.reviewNote,
     reviewedAt: doc.reviewedAt ? doc.reviewedAt.toISOString() : null,
+    reviewedBy: doc.reviewedBy ?? null,
     submitterIp: doc.submitterIp ?? null,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
@@ -306,6 +310,7 @@ export async function createSubmission(
     status: 'pending' as const,
     reviewNote: '',
     reviewedAt: null,
+    reviewedBy: null,
     submitterIp: extra.submitterIp,
     createdAt: now,
     updatedAt: now,
@@ -344,6 +349,7 @@ export interface ApprovalResult {
 export async function approveSubmission(
   id: string,
   overrides: z.infer<typeof approvalInput>,
+  reviewedBy: string,
 ): Promise<ApprovalResult> {
   const _id = toObjectId(id);
   if (!_id) throw new NotFoundError('No such submission.');
@@ -381,7 +387,7 @@ export async function approveSubmission(
       const updated = await updateTeamMember(linked.id, patch, { session });
       if (!updated) throw new NotFoundError('No such team member.');
 
-      await markApproved(collection, _id, ObjectId.createFromHexString(updated.id), session);
+      await markApproved(collection, _id, ObjectId.createFromHexString(updated.id), reviewedBy, session);
       return { member: updated, previousImage: linked.image ?? null };
     }
 
@@ -404,7 +410,7 @@ export async function approveSubmission(
       { session },
     );
 
-    await markApproved(collection, _id, ObjectId.createFromHexString(created.id), session);
+    await markApproved(collection, _id, ObjectId.createFromHexString(created.id), reviewedBy, session);
     return { member: created, previousImage: null };
   });
 
@@ -428,6 +434,7 @@ async function markApproved(
   collection: Awaited<ReturnType<typeof submissions>>,
   _id: ObjectId,
   memberId: ObjectId,
+  reviewedBy: string,
   session: ClientSession,
 ): Promise<void> {
   await collection.updateOne(
@@ -437,6 +444,7 @@ async function markApproved(
         status: 'approved',
         memberId,
         reviewedAt: new Date(),
+        reviewedBy,
         updatedAt: new Date(),
         // It was only ever there for rate limiting, and the submission is no
         // longer a candidate for abuse triage once it is accepted.
@@ -455,7 +463,11 @@ async function markApproved(
  * `rejectedAt` starts the 30-day TTL described in db/schema.mjs, so the email
  * address does not sit here indefinitely.
  */
-export async function rejectSubmission(id: string, reviewNote: string): Promise<boolean> {
+export async function rejectSubmission(
+  id: string,
+  reviewNote: string,
+  reviewedBy: string,
+): Promise<boolean> {
   const _id = toObjectId(id);
   if (!_id) return false;
 
@@ -467,6 +479,7 @@ export async function rejectSubmission(id: string, reviewNote: string): Promise<
         status: 'rejected',
         reviewNote,
         reviewedAt: now,
+        reviewedBy,
         rejectedAt: now,
         updatedAt: now,
         // The image is about to be deleted, so the record must not keep

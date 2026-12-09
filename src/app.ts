@@ -16,6 +16,7 @@ import { eventsRouter } from './modules/events/routes.js';
 import { postsRouter } from './modules/posts/routes.js';
 import { uploadsRouter } from './modules/uploads/routes.js';
 import { healthRouter } from './modules/health/routes.js';
+import { authRouter } from './modules/auth/routes.js';
 import { tenureRouter } from './modules/tenure/routes.js';
 
 export function createApp(): Express {
@@ -51,6 +52,7 @@ export function createApp(): Express {
   app.use(rateLimit({ windowMs: 60_000, max: 240 }));
 
   app.use('/health', healthRouter);
+  app.use('/auth', authRouter);
 
   /**
    * Before /team, and it has to stay that way: `/team/:id` accepts a slug, so
@@ -69,6 +71,7 @@ export function createApp(): Express {
       name: 'gdgoc-lasu-api',
       endpoints: [
         '/health',
+        '/auth/me',
         '/team',
         '/team/submissions',
         '/tenure',

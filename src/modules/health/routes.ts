@@ -9,6 +9,7 @@ import { Router } from 'express';
 import { asyncHandler } from '../../middleware/asyncHandler.js';
 import { getDb, hasDatabase } from '../../db.js';
 import { isUploadConfigured } from '../../lib/uploads.js';
+import { adminEmails, googleClientId } from '../../env.js';
 
 export const healthRouter = Router();
 
@@ -18,7 +19,14 @@ healthRouter.get(
     const configured = {
       database: hasDatabase(),
       images: isUploadConfigured(),
-      adminToken: Boolean(process.env.ADMIN_API_TOKEN),
+      /**
+       * The length matters: requireAdmin treats a short token as unset, so
+       * reporting a truthy value for one would say "configured" about a
+       * deployment that refuses every write. Catching exactly that is what
+       * this endpoint is for.
+       */
+      adminToken: (process.env.ADMIN_API_TOKEN ?? '').length >= 24,
+      googleSignIn: googleClientId() !== null && adminEmails().length > 0,
       siteRevalidation: Boolean(process.env.SITE_REVALIDATE_URL),
     };
 

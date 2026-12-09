@@ -16,8 +16,13 @@ export const TENURE_PATTERN = '^\\d{4}/\\d{4}$';
 /**
  * Used only when the database has nothing to say — an empty deployment with
  * no members and no stored setting. Every real answer comes from the data.
+ *
+ * It is the session running now, so it needs bumping each August. A stale
+ * value here is not harmless: `npm run db:seed` stamps the whole imported
+ * committee with it, which would file a serving team under a session that has
+ * already ended.
  */
-export const DEFAULT_TENURE = '2025/2026';
+export const DEFAULT_TENURE = '2026/2027';
 
 /**
  * A session's second year must follow its first.

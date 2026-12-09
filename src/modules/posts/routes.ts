@@ -4,8 +4,8 @@
  * Two things worth knowing:
  *
  * - Drafts are not public. They are excluded from the list and 404 on direct
- *   access unless the caller holds the admin token. Pass `?includeDrafts=1`
- *   with the token to see them.
+ *   access unless the caller is an admin. Pass `?includeDrafts=1` with an
+ *   admin credential to see them.
  * - `html` is sanitised server-side on every read, so a client can drop it
  *   into a page. `?source=1` returns the raw Markdown instead, for an edit
  *   form, and is admin-only — unsanitised input should never reach a browser
@@ -44,8 +44,8 @@ postsRouter.get(
   asyncHandler(async (req, res) => {
     const wantsDrafts = truthy(req.query.includeDrafts);
 
-    if (wantsDrafts && !isAdmin(req)) {
-      throw new HttpError(401, 'Drafts require the admin token.');
+    if (wantsDrafts && !(await isAdmin(req))) {
+      throw new HttpError(401, 'Drafts are admin-only.');
     }
 
     const posts = await getAllPosts({ includeDrafts: wantsDrafts });
@@ -66,10 +66,10 @@ postsRouter.post(
 postsRouter.get(
   '/:slug',
   asyncHandler(async (req, res) => {
-    const admin = isAdmin(req);
+    const admin = await isAdmin(req);
 
     if (truthy(req.query.source)) {
-      if (!admin) throw new HttpError(401, 'The Markdown source requires the admin token.');
+      if (!admin) throw new HttpError(401, 'The Markdown source is admin-only.');
 
       const source = await getPostSource(pathParam(req, 'slug'));
       if (!source) throw new NotFoundError('No such post.');

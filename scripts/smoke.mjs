@@ -170,15 +170,54 @@ try {
   {
     const root = await call('GET', '/');
     eq('GET / -> 200', root.status, 200);
-    eq('  lists every router', root.body.endpoints, ['/health', '/team', '/team/submissions', '/tenure', '/events', '/posts', '/uploads']);
+    eq('  lists every router', root.body.endpoints, ['/health', '/auth/me', '/team', '/team/submissions', '/tenure', '/events', '/posts', '/uploads']);
 
     const health = await call('GET', '/health');
     eq('GET /health -> 200', health.status, 200);
     eq('  database reachable', health.body.database, 'reachable');
     eq('  images configured', health.body.configured.images, true);
     eq('  admin token configured', health.body.configured.adminToken, true);
+    ok('  reports whether google sign-in is configured',
+      typeof health.body.configured.googleSignIn === 'boolean', String(health.body.configured.googleSignIn));
     ok('  reports a latency', typeof health.body.latencyMs === 'number', String(health.body.latencyMs));
     ok('  leaks no connection details', !JSON.stringify(health.body).includes('mongodb'));
+  }
+
+  section('admin auth');
+  {
+    /**
+     * Both credentials are tested as far as they can be without a browser.
+     * The shared token is exercised end to end; a real Google ID token cannot
+     * be minted from a script, so what is checked here is that the Google
+     * path refuses everything it should. Whether GOOGLE_CLIENT_ID is set or
+     * not, every assertion below holds — the suite is the same on a
+     * deployment that has only the token.
+     */
+    const googleReady = Boolean(process.env.GOOGLE_CLIENT_ID) && Boolean(process.env.ADMIN_EMAILS);
+    notes.push(googleReady
+      ? 'Google sign-in is configured, so a lead can be refused or admitted by email. A real ID token still cannot be minted from a script, so only the refusal paths are covered here.'
+      : 'Google sign-in is NOT configured in this environment (GOOGLE_CLIENT_ID / ADMIN_EMAILS unset), so only the shared token was exercised. Set both to let leads sign in.');
+
+    eq('GET /auth/me no credential -> 401', (await call('GET', '/auth/me')).status, 401);
+    eq('GET /auth/me wrong scheme -> 401',
+      (await call('GET', '/auth/me', { headers: { Authorization: TOKEN } })).status, 401);
+
+    const me = await call('GET', '/auth/me', { headers: auth });
+    eq('GET /auth/me with the shared token -> 200', me.status, 200);
+    eq('  identified as a machine, not a person', me.body, { admin: { kind: 'machine' } });
+    ok('  and carries no email', !JSON.stringify(me.body).includes('@'), JSON.stringify(me.body));
+
+    // Three base64url segments, so it takes the Google path when configured.
+    const forged = 'eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6ImF0dGFja2VyQGV4YW1wbGUuaW52YWxpZCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlfQ.bm90LWEtcmVhbC1zaWduYXR1cmU';
+    const forgedRes = await call('GET', '/auth/me', { headers: { Authorization: `Bearer ${forged}` } });
+    eq('an unsigned JWT claiming an email -> 401', forgedRes.status, 401);
+    ok('  and it is not admitted as a person', forgedRes.body.admin === undefined, JSON.stringify(forgedRes.body));
+
+    eq('a JWT-shaped credential cannot write either',
+      (await call('POST', '/team', { headers: { Authorization: `Bearer ${forged}`, 'Content-Type': 'application/json' }, body: {} })).status, 401);
+
+    eq('garbage credential -> 401',
+      (await call('GET', '/auth/me', { headers: { Authorization: 'Bearer ....' } })).status, 401);
   }
 
   section('team — reads and validation');
@@ -496,7 +535,7 @@ try {
     }
 
     const member = (await call('POST', '/team', { headers: json, body: {
-      slug: `${SLUG}-photo`, name: 'Photo Member', role: 'R', category: 'outreach',
+      slug: `${SLUG}-photo`, name: 'Photo Member', role: 'R', category: 'community',
       accent: 'red', imageUrl: urlA, sortOrder: 9200 } })).body.member;
     created.team.push(member.id);
     eq('imageUrl stored and surfaced as `image`', member.image, urlA);
@@ -601,6 +640,7 @@ try {
     ok('  email is included behind the token', mine.every((s) => typeof s.email === 'string'));
     ok('  submitter IP recorded for triage', mine.some((s) => s.submitterIp !== null));
     eq('  status is pending', [...new Set(mine.map((s) => s.status))], ['pending']);
+    eq('  unreviewed, so nobody is credited yet', [...new Set(mine.map((s) => s.reviewedBy))], [null]);
     eq('  no slug or accent assigned yet', [mine[0]?.slug, mine[0]?.accent], [undefined, undefined]);
 
     const withPhoto = mine.find((s) => s.imageUrl);
@@ -647,6 +687,7 @@ try {
     eq('  the submission is marked approved', reread.body.submission.status, 'approved');
     eq('  linked to the member it produced', reread.body.submission.memberId, member.id);
     ok('  reviewedAt stamped', typeof reread.body.submission.reviewedAt === 'string');
+    eq('  reviewedBy records who approved it', reread.body.submission.reviewedBy, 'api-token');
     eq('  submitter IP cleared on approval', reread.body.submission.submitterIp, null);
     ok('  and its imageUrl follows the moved photo', reread.body.submission.imageUrl.includes('/team/'));
 
@@ -681,7 +722,7 @@ try {
       const f = new FormData();
       f.set('name', name);
       f.set('role', 'Volunteer');
-      f.set('category', 'outreach');
+      f.set('category', 'community');
       f.set('email', email);
       return submitCall('POST', '/team/submissions', { raw: f });
     };
@@ -718,6 +759,7 @@ try {
     const afterReject = (await call('GET', `/team/submissions/${toReject.id}`, { headers: auth })).body.submission;
     eq('  status is rejected', afterReject.status, 'rejected');
     eq('  review note kept', afterReject.reviewNote, 'not a member');
+    eq('  reviewedBy records who rejected it', afterReject.reviewedBy, 'api-token');
     eq('  imageUrl cleared', afterReject.imageUrl, null);
     ok('  the photo is gone from Cloudinary', !(await cloudinaryExists(rejectedImage)));
 
@@ -856,7 +898,7 @@ try {
     const f = new FormData();
     f.set('name', 'Zz Smoke Tenure Submitter');
     f.set('role', 'Volunteer');
-    f.set('category', 'outreach');
+    f.set('category', 'community');
     f.set('email', 'zz-smoke-tenure@example.invalid');
     f.set('tenure', '1999/2000');
     const rejectedField = await submitCall('POST', '/team/submissions', { raw: f });
@@ -865,7 +907,7 @@ try {
     const g = new FormData();
     g.set('name', 'Zz Smoke Tenure Submitter');
     g.set('role', 'Volunteer');
-    g.set('category', 'outreach');
+    g.set('category', 'community');
     g.set('email', 'zz-smoke-tenure@example.invalid');
     eq('a valid submission -> 201', (await submitCall('POST', '/team/submissions', { raw: g })).status, 201);
 

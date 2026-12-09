@@ -23,8 +23,10 @@ API, `src/seed/*` is a historical snapshot and re-running the seeder will not
 revert anyone's edits. Use `npm run db:seed -- --force` only if you genuinely
 want the seed files to win.
 
-Required environment: `MONGODB_URI`, `ADMIN_API_TOKEN`. For uploads you also
-need `CLOUDINARY_URL`. For browser clients, set `CORS_ORIGINS`. See
+Required environment: `MONGODB_URI`, and at least one admin credential —
+`ADMIN_API_TOKEN` for scripts, `GOOGLE_CLIENT_ID` with `ADMIN_EMAILS` for
+people. For uploads you also need `CLOUDINARY_URL`. For browser clients,
+including the admin dashboard, set `CORS_ORIGINS`. See
 [.env.example](.env.example) — every variable is documented there with why it
 exists.
 
@@ -57,11 +59,14 @@ never knows about a request.
 
 ## Endpoints
 
-Reads are public. Writes need `Authorization: Bearer $ADMIN_API_TOKEN`.
+Reads are public. Writes need an admin credential in an `Authorization:
+Bearer …` header — either a lead's Google ID token or `ADMIN_API_TOKEN`. See
+[Admin access](#admin-access).
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | GET | `/health` | – | Booleans and a latency, for status checks |
+| GET | `/auth/me` | ✓ | Who the credential belongs to |
 | GET | `/team` | – | `?category=…`, `?tenure=current\|all\|2026/2027` |
 | POST | `/team` | ✓ | |
 | GET | `/team/{id\|slug}` | – | Either identifier works |
@@ -147,6 +152,92 @@ declared Content-Type; the upload is pinned to Cloudinary's `image` resource
 type and the delivery extension comes from what was actually found — so
 `avatar.jpg.html` cannot end up served as HTML.
 
+## Admin access
+
+Every write needs an admin credential. There are two, and `requireAdmin`
+accepts either:
+
+- **A lead signs in with Google.** The dashboard sends the ID token Google
+  issued it, and the API verifies that token and checks the email against
+  `ADMIN_EMAILS`. Humans use this one — no shared secret in a browser, and the
+  request knows who made it.
+- **A script sends `ADMIN_API_TOKEN`.** Seeding, the smoke suite, curl —
+  anything with no browser to sign in from.
+
+`GET /auth/me` answers with whichever it was:
+
+```bash
+curl -H "Authorization: Bearer $ADMIN_API_TOKEN" localhost:4000/auth/me
+# -> { "admin": { "kind": "machine" } }
+
+# with a lead's Google ID token
+# -> { "admin": { "kind": "person", "email": "lead@gmail.com", "name": "…" } }
+```
+
+### The allowlist is enforced here, not in the dashboard
+
+A dashboard that checks who signed in is being polite to the user. It stops
+nobody who calls this API directly, and this API is on the public internet. The
+check that counts is the one in front of the data, which is why
+`src/middleware/auth.ts` verifies the token and the email on every request.
+
+Check it in the dashboard too, but for a different reason: so an unlisted
+person sees "you are not on the admin list" once, instead of a dashboard where
+every request quietly fails.
+
+### Setting up Google sign-in
+
+1. [console.cloud.google.com](https://console.cloud.google.com) → APIs &
+   Services → Credentials → Create credentials → OAuth client ID → Web
+   application.
+2. Under **Authorised JavaScript origins**, add the dashboard's origin —
+   `http://localhost:3000` for development, and the deployed URL.
+3. Set `GOOGLE_CLIENT_ID` here. The client **id**, not the secret: this API
+   only verifies tokens, so the id is all it needs, and the id is not a secret.
+   The client secret belongs to the dashboard.
+4. Set `ADMIN_EMAILS` to the committee's addresses, comma-separated.
+5. Add the dashboard's origin to `CORS_ORIGINS`, or sign-in will work and every
+   API call after it will be blocked by the browser.
+
+An explicit list of addresses rather than a domain rule, because the committee
+is on `gmail.com` — there is no Workspace domain to check the token's `hd`
+claim against. Use the exact address on each person's Google account: Gmail
+treats `john.doe@` and `johndoe@` as the same account, and this comparison does
+not.
+
+At handover, removing an outgoing lead is one line in `ADMIN_EMAILS`. That is
+the point of it — a shared token sitting in four browsers and three scripts
+cannot be revoked for one person.
+
+### What the statuses mean
+
+| Status | Meaning | What the dashboard should do |
+|---|---|---|
+| `401` | No credential, or the sign-in expired | Send them through Google again |
+| `403` | Real Google account, not on `ADMIN_EMAILS` | Show the address and say to ask a lead |
+| `503` | Neither credential is configured | The deployment is broken, not the user |
+
+Google ID tokens last about an hour. If the dashboard is a Next.js app using
+Auth.js, it keeps the refresh token server-side and mints a fresh ID token
+silently, so a lead signs in once and forgets. A purely client-side dashboard
+has to re-prompt, or the API needs an endpoint that trades a verified ID token
+for a longer-lived session.
+
+### Keep the token out of the dashboard
+
+`ADMIN_API_TOKEN` is for scripts. In browser JavaScript it is readable from
+devtools and by any XSS, it identifies nobody in the audit trail, and rotating
+it signs everyone out at once. Google sign-in exists so the browser never needs
+it.
+
+### The audience check is the load-bearing one
+
+Verifying the signature is not enough. The API also requires the token's `aud`
+claim to equal `GOOGLE_CLIENT_ID`. Without that, an ID token minted for *any*
+other Google app on the internet would verify — the signature really is
+Google's, it was just issued to somebody else. `verifyIdToken({ idToken,
+audience })` is what checks both; do not replace it with a bare JWT decode.
+
 ## Team submissions
 
 A committee member fills in their own profile at `/team/submit` on the website
@@ -197,6 +288,10 @@ name, role, category, socials and photo across, not the email, and clears
 `submitterIp` since it was only ever there for rate limiting. A rejected
 submission deletes itself after **30 days**, enforced by a TTL index rather
 than left as a policy nobody remembers to run. The email is never logged.
+
+`reviewedBy` holds the reviewing lead's own address, taken from their verified
+Google token — or the literal `api-token` when a script did it with the shared
+credential. It is on the submission, so only the admin routes ever return it.
 
 ## Tenures
 
@@ -307,6 +402,23 @@ MONGODB_DB=gdg-lasu-db-smoke npm run db:indexes   # once, so the validators exis
 MONGODB_DB=gdg-lasu-db-smoke npm run smoke
 ```
 
+### Checking admin auth fails closed
+
+```bash
+npm run smoke:auth
+```
+
+Separate because it rewrites `ADMIN_API_TOKEN`, `GOOGLE_CLIENT_ID` and
+`ADMIN_EMAILS` between requests, which would break every later section of the
+main suite. It touches no data. It walks every configuration — neither
+credential, token only, Google only, both, a too-short token, a client id with
+an empty allowlist — and asserts each one refuses what it should.
+
+One thing neither suite can cover: a **genuine** Google ID token being
+admitted. Minting one needs a browser signing in against a real OAuth client,
+so the first live sign-in is what proves the happy path. Everything that should
+be *refused* is covered, which is the half that matters if it is wrong.
+
 ## Deploying to Vercel
 
 ```bash
@@ -317,8 +429,12 @@ vercel --prod
 `vercel.json` rewrites every path to `api/index.ts`, so one function serves the
 whole API and Express does the routing — the same code that runs locally.
 
-Set `MONGODB_URI`, `ADMIN_API_TOKEN`, `CLOUDINARY_URL` and `CORS_ORIGINS`
-under Project → Settings → Environment Variables.
+Set `MONGODB_URI`, `ADMIN_API_TOKEN`, `GOOGLE_CLIENT_ID`, `ADMIN_EMAILS`,
+`CLOUDINARY_URL` and `CORS_ORIGINS` under Project → Settings → Environment
+Variables.
+
+`ADMIN_EMAILS` is read from the environment, so adding or removing a lead
+needs a redeploy to take effect.
 
 Two things to get right on Atlas:
 
@@ -344,12 +460,20 @@ every successful write; with the variable unset it is a no-op.
 
 ## Security notes
 
-- **The admin token is shared.** It identifies nobody, so the logs cannot tell
-  you who changed a record, and rotating it cuts off every client at once. If
-  you need per-person accounts or an audit trail, `src/middleware/auth.ts` is
-  the seam to replace.
-- **Writes fail closed.** With `ADMIN_API_TOKEN` unset or under 24 characters,
-  every write is refused with a `503` rather than accepted.
+- **People sign in with Google; scripts use the shared token.** See
+  [Admin access](#admin-access). A review records the email from the verified
+  token in `reviewedBy`, so the queue says who approved what.
+- **The shared token still identifies nobody.** Anything done with it is logged
+  as `api-token`, and rotating it cuts off every script at once. That is fine
+  for seeding; it is why humans do not use it.
+- **Writes fail closed.** With neither `ADMIN_API_TOKEN` (at least 24
+  characters) nor `GOOGLE_CLIENT_ID` with a non-empty `ADMIN_EMAILS`, every
+  write is refused with a `503` rather than accepted. Setting
+  `GOOGLE_CLIENT_ID` but leaving `ADMIN_EMAILS` empty is also a `503` — nobody
+  could ever sign in, so it is treated as unconfigured rather than as a lockout.
+- **Admin emails are personal data too.** `ADMIN_EMAILS` is configuration, but
+  `reviewedBy` stores a lead's address on the submission, and submissions are
+  admin-only to read. No public response carries it.
 - **Post HTML is sanitised here**, centrally, so every client inherits the
   protection instead of each having to remember it. Markdown is what gets
   stored, so a fix to the sanitiser applies retroactively to existing posts.

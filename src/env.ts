@@ -48,3 +48,30 @@ export function port(): number {
 export function isProduction(): boolean {
   return process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
 }
+
+/**
+ * The Google OAuth client id the admin dashboard signs in with.
+ *
+ * Also the audience an ID token must be issued for. Verifying the signature
+ * alone is not enough: a token minted for any other Google app on the internet
+ * carries a valid Google signature, and would pass. Only the `aud` check makes
+ * it ours.
+ */
+export function googleClientId(): string | null {
+  const value = (process.env.GOOGLE_CLIENT_ID ?? '').trim();
+  return value.length > 0 ? value : null;
+}
+
+/**
+ * Who may sign in, lowercased.
+ *
+ * An explicit list rather than a domain rule, because the committee is on
+ * gmail.com addresses — there is no Workspace domain to check the `hd` claim
+ * against. Anyone not named here is refused, Google account or not.
+ */
+export function adminEmails(): string[] {
+  return (process.env.ADMIN_EMAILS ?? '')
+    .split(',')
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean);
+}

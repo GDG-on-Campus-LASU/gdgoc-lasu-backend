@@ -10,7 +10,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { asyncHandler } from '../../middleware/asyncHandler.js';
-import { requireAdmin } from '../../middleware/auth.js';
+import { requireAdmin, reviewer } from '../../middleware/auth.js';
 import { rateLimit } from '../../middleware/rateLimit.js';
 import { NotFoundError } from '../../lib/errors.js';
 import { pathParam } from '../../lib/params.js';
@@ -165,7 +165,7 @@ submissionsRouter.post(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const overrides = approvalInput.parse(req.body ?? {});
-    const { member } = await approveSubmission(pathParam(req, 'id'), overrides);
+    const { member } = await approveSubmission(pathParam(req, 'id'), overrides, reviewer(req));
 
     await revalidateSite(['/team', '/']);
     res.json({ member });
@@ -177,7 +177,7 @@ submissionsRouter.post(
   requireAdmin,
   asyncHandler(async (req, res) => {
     const { reviewNote } = rejectionInput.parse(req.body ?? {});
-    const rejected = await rejectSubmission(pathParam(req, 'id'), reviewNote ?? '');
+    const rejected = await rejectSubmission(pathParam(req, 'id'), reviewNote ?? '', reviewer(req));
     if (!rejected) throw new NotFoundError('No such submission.');
 
     res.json({ rejected: true });
