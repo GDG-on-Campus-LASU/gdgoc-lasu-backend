@@ -66,6 +66,30 @@ export interface GdgEvent {
   cta: { label: string; href: string };
 }
 
+/** What the admin dashboard reads and can send back to PATCH unchanged. */
+export interface AdminEvent {
+  id: string;
+  title: string;
+  label: string;
+  summary: string;
+  dateText: string;
+  dateNote: string;
+  startDate: string | null;
+  endDate: string | null;
+  timeText: string | null;
+  duration: string;
+  format: string;
+  venue: string;
+  seats: string;
+  accent: (typeof ACCENTS)[number];
+  highlights: string[];
+  cta: { label: string; href: string };
+  sortOrder: number;
+  published: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 // ── validation ──────────────────────────────────────────────────────────────
 
 const isoDay = z
@@ -166,13 +190,38 @@ export interface EventDoc {
   format: string;
   venue: string;
   seats: string;
-  accent: string;
+  accent: (typeof ACCENTS)[number];
   highlights: string[];
   cta: { label: string; href: string };
   sortOrder: number;
   published: boolean;
   createdAt: Date;
   updatedAt: Date;
+}
+
+function toAdminEvent(doc: EventDoc): AdminEvent {
+  return {
+    id: doc._id,
+    title: doc.title,
+    label: doc.label,
+    summary: doc.summary,
+    dateText: doc.dateText,
+    dateNote: doc.dateNote,
+    startDate: toIsoDay(doc.startDate) ?? null,
+    endDate: toIsoDay(doc.endDate) ?? null,
+    timeText: doc.timeText,
+    duration: doc.duration,
+    format: doc.format,
+    venue: doc.venue,
+    seats: doc.seats,
+    accent: doc.accent,
+    highlights: doc.highlights ?? [],
+    cta: { label: doc.cta?.label ?? '', href: doc.cta?.href ?? '#' },
+    sortOrder: doc.sortOrder,
+    published: doc.published,
+    createdAt: doc.createdAt.toISOString(),
+    updatedAt: doc.updatedAt.toISOString(),
+  };
 }
 
 function fromDoc(doc: EventDoc): GdgEvent {
@@ -200,7 +249,9 @@ const events = () => getCollection<EventDoc>(COLLECTIONS.events);
 
 // ── reads ───────────────────────────────────────────────────────────────────
 
-export async function getEvents(): Promise<GdgEvent[]> {
+export async function getEvents(
+  { admin = false }: { admin?: boolean } = {},
+): Promise<(GdgEvent | AdminEvent)[]> {
   /**
    * The old query ended `ORDER BY sort_order, start_date ASC NULLS LAST`. In
    * BSON sort order null comes *first* ascending, so a dateless programme
@@ -209,19 +260,24 @@ export async function getEvents(): Promise<GdgEvent[]> {
    */
   const docs = await (await events())
     .aggregate<EventDoc>([
-      { $match: { published: true } },
+      { $match: admin ? {} : { published: true } },
       { $addFields: { _undated: { $cond: [{ $ifNull: ['$startDate', false] }, 0, 1] } } },
       { $sort: { sortOrder: 1, _undated: 1, startDate: 1, title: 1 } },
       { $unset: '_undated' },
     ])
     .toArray();
 
-  return docs.map(fromDoc);
+  return admin ? docs.map(toAdminEvent) : docs.map(fromDoc);
 }
 
-export async function getEventById(id: string): Promise<GdgEvent | null> {
-  const doc = await (await events()).findOne({ _id: id });
-  return doc ? fromDoc(doc) : null;
+export async function getEventById(
+  id: string,
+  { admin = false }: { admin?: boolean } = {},
+): Promise<GdgEvent | AdminEvent | null> {
+  const filter = admin ? { _id: id } : { _id: id, published: true };
+  const doc = await (await events()).findOne(filter);
+  if (!doc) return null;
+  return admin ? toAdminEvent(doc) : fromDoc(doc);
 }
 
 // ── writes ──────────────────────────────────────────────────────────────────

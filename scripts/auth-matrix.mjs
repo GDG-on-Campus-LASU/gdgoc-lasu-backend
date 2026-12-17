@@ -14,14 +14,15 @@
  * is the half that matters if it is wrong.
  */
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = new URL('..', import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 let loadEnv, createApp, closeDb, adminEmails, googleClientId;
 try {
-  ({ loadEnv, adminEmails, googleClientId } = await import(`${ROOT}dist/src/env.js`));
-  ({ createApp } = await import(`${ROOT}dist/src/app.js`));
-  ({ closeDb } = await import(`${ROOT}dist/src/db.js`));
+  ({ loadEnv, adminEmails, googleClientId } = await import(new URL('../dist/src/env.js', import.meta.url)));
+  ({ createApp } = await import(new URL('../dist/src/app.js', import.meta.url)));
+  ({ closeDb } = await import(new URL('../dist/src/db.js', import.meta.url)));
 } catch (error) {
   console.error('Could not load the built app. Run `npm run build` first.\n', error.message);
   process.exit(1);
@@ -72,6 +73,10 @@ async function write(credential) {
   return res.status;
 }
 
+async function adminEventView(credential) {
+  return (await fetch(`${base}/events?view=admin`, { headers: bearer(credential) })).status;
+}
+
 /** Absent keys are deleted, not set empty: an empty string is its own case. */
 function configure({ token, clientId, emails }) {
   for (const [key, value] of [
@@ -97,11 +102,14 @@ try {
   configure({});
   eq('no credential -> 503, not 401', await identify(null), 503);
   eq('and a write is refused, not accepted', await write(REAL_TOKEN), 503);
+  eq('admin event view without credentials -> 401', await adminEventView(null), 401);
 
   console.log('\n── the shared token only ───────────────────────────────────');
   configure({ token: REAL_TOKEN });
   eq('no credential -> 401', await identify(null), 401);
   eq('the token -> 200', await identify(REAL_TOKEN), 200);
+  eq('admin event view without credentials -> 401', await adminEventView(null), 401);
+  eq('admin event view with the token -> 200', await adminEventView(REAL_TOKEN), 200);
   eq('a JWT -> 401, since Google is not configured', await identify(FORGED), 401);
 
   configure({ token: 'too-short' });
@@ -110,6 +118,7 @@ try {
   console.log('\n── Google only, no shared token ────────────────────────────');
   configure({ clientId: CLIENT_ID, emails: 'lead@gmail.com' });
   eq('not 503 — Google alone is a working configuration', await identify(null), 401);
+  eq('admin event view with a forged Google token -> 401', await adminEventView(FORGED), 401);
   eq('the shared token no longer opens anything', await identify(REAL_TOKEN), 401);
   eq('a forged JWT claiming an allowlisted email -> 401', await identify(FORGED), 401);
   eq('and it cannot write either', await write(FORGED), 401);

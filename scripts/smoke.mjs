@@ -16,16 +16,17 @@
 import { createRequire } from 'node:module';
 import zlib from 'node:zlib';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const ROOT = new URL('..', import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 let loadEnv, createApp, publicIdFromUrl, cloudinaryCredentials, closeDb, getCollection, COLLECTIONS, cloudinary;
 try {
-  ({ loadEnv } = await import(`${ROOT}dist/src/env.js`));
-  ({ createApp } = await import(`${ROOT}dist/src/app.js`));
-  ({ publicIdFromUrl, cloudinaryCredentials } = await import(`${ROOT}dist/src/lib/uploads.js`));
-  ({ closeDb, getCollection, COLLECTIONS } = await import(`${ROOT}dist/src/db.js`));
+  ({ loadEnv } = await import(new URL('../dist/src/env.js', import.meta.url)));
+  ({ createApp } = await import(new URL('../dist/src/app.js', import.meta.url)));
+  ({ publicIdFromUrl, cloudinaryCredentials } = await import(new URL('../dist/src/lib/uploads.js', import.meta.url)));
+  ({ closeDb, getCollection, COLLECTIONS } = await import(new URL('../dist/src/db.js', import.meta.url)));
   ({ v2: cloudinary } = require('cloudinary'));
 } catch (error) {
   console.error('Could not load the built app. Run `npm run build` first.\n', error.message);
@@ -334,6 +335,9 @@ try {
   {
     eq('GET /events -> 200', (await call('GET', '/events')).status, 200);
     eq('GET /events/nope -> 404', (await call('GET', '/events/nope')).status, 404);
+    eq('GET /events?view=admin without credentials -> 401',
+      (await call('GET', '/events?view=admin', { headers: {} })).status, 401);
+    eq('GET /events?view=bogus -> 400', (await call('GET', '/events?view=bogus')).status, 400);
 
     const inverted = await call('POST', '/events', { headers: json, body: {
       id: `${SLUG}-bad-range`, title: 'T', label: 'L', summary: 'S', dateText: 'D', accent: 'blue',
@@ -355,6 +359,55 @@ try {
     eq('  dateText surfaces as `date`', dated.body.event.date, 'June');
     eq('  timeText surfaces as `time`', dated.body.event.time, '4:00 PM WAT');
     eq('  highlights preserved', dated.body.event.highlights, ['one', 'two']);
+    ok('  public event omits admin fields',
+      !Object.hasOwn(dated.body.event, 'published')
+        && !Object.hasOwn(dated.body.event, 'sortOrder')
+        && !Object.hasOwn(dated.body.event, 'accent'));
+    const publicById = await call('GET', `/events/${SLUG}-event-june`);
+    eq('GET published event -> 200', publicById.status, 200);
+    ok('  public by-id shape keeps public names only',
+      publicById.body.event.date === 'June'
+        && publicById.body.event.time === '4:00 PM WAT'
+        && typeof publicById.body.event.color === 'string'
+        && !Object.hasOwn(publicById.body.event, 'published')
+        && !Object.hasOwn(publicById.body.event, 'sortOrder')
+        && !Object.hasOwn(publicById.body.event, 'accent'));
+
+    const draftId = `${SLUG}-event-draft`;
+    const draft = await call('POST', '/events', { headers: json, body: {
+      id: draftId, title: 'Draft', label: 'L', summary: 'S', dateText: 'Draft date', accent: 'red',
+      timeText: '10:00 AM', sortOrder: 9100, published: false, cta: { label: 'Go', href: '/x' } } });
+    eq('POST unpublished event -> 201', draft.status, 201);
+    created.events.push(draftId);
+    eq('public event list omits unpublished event',
+      (await call('GET', '/events')).body.events.some((event) => event.id === draftId), false);
+    eq('public GET unpublished event -> 404', (await call('GET', `/events/${draftId}`)).status, 404);
+
+    const adminList = await call('GET', '/events?view=admin', { headers: auth });
+    eq('admin event list -> 200', adminList.status, 200);
+    const adminDraft = adminList.body.events.find((event) => event.id === draftId);
+    ok('admin list includes unpublished event', Boolean(adminDraft));
+    eq('admin event uses stored field names and state',
+      [adminDraft?.published, adminDraft?.sortOrder, adminDraft?.accent, adminDraft?.dateText, adminDraft?.timeText],
+      [false, 9100, 'red', 'Draft date', '10:00 AM']);
+    ok('admin event includes ISO timestamps',
+      typeof adminDraft?.createdAt === 'string'
+        && !Number.isNaN(Date.parse(adminDraft.createdAt))
+        && typeof adminDraft?.updatedAt === 'string'
+        && !Number.isNaN(Date.parse(adminDraft.updatedAt)));
+    const adminDraftById = await call('GET', `/events/${draftId}?view=admin`, { headers: auth });
+    eq('admin GET unpublished event -> 200', adminDraftById.status, 200);
+    eq('admin GET by id uses stored field names', adminDraftById.body.event.dateText, 'Draft date');
+
+    const clearTime = await call('PATCH', `/events/${draftId}`, { headers: json, body: { timeText: null } });
+    eq('PATCH timeText null -> 200', clearTime.status, 200);
+    eq('PATCH timeText null persists', (await call('GET', `/events/${draftId}?view=admin`, { headers: auth })).body.event.timeText, null);
+    await call('PATCH', `/events/${draftId}`, { headers: json, body: { venue: 'Room 1' } });
+    eq('unrelated PATCH leaves cleared timeText unchanged',
+      (await call('GET', `/events/${draftId}?view=admin`, { headers: auth })).body.event.timeText, null);
+    await call('PATCH', `/events/${draftId}`, { headers: json, body: { published: true } });
+    eq('republished event appears in public list',
+      (await call('GET', '/events')).body.events.some((event) => event.id === draftId), true);
 
     eq('POST /events duplicate id -> 409',
       (await call('POST', '/events', { headers: json, body: {
@@ -387,7 +440,7 @@ try {
     created.events.push(`${SLUG}-event-may`);
 
     const order = (await call('GET', '/events')).body.events
-      .filter((e) => e.id.startsWith(`${SLUG}-event-`))
+      .filter((e) => [`${SLUG}-event-june`, `${SLUG}-event-rolling`, `${SLUG}-event-may`].includes(e.id))
       .map((e) => e.title);
     eq('undated events sort last within the same sortOrder', order, ['May', 'June', 'Rolling']);
 
