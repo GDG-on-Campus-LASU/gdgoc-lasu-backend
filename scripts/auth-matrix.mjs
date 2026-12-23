@@ -130,6 +130,16 @@ try {
   configure({ token: REAL_TOKEN, clientId: CLIENT_ID, emails: 'lead@gmail.com' });
   eq('scripts keep working', await identify(REAL_TOKEN), 200);
   eq('a forged JWT is still refused', await identify(FORGED), 401);
+
+  console.log('\n── blog contributors ───────────────────────────────────────');
+  const contributor = async (path, credential) =>
+    (await fetch(base + path, { headers: bearer(credential) })).status;
+  eq('no credential -> 401', await contributor('/posts/submissions/mine', null), 401);
+  eq('the machine token is not a user -> 401', await contributor('/posts/submissions/mine', REAL_TOKEN), 401);
+  eq('a forged JWT -> 401', await contributor('/auth/user', FORGED), 401);
+  eq('the review queue needs a credential', await contributor('/posts/submissions', null), 401);
+  configure({ token: REAL_TOKEN });
+  eq('no client id -> 503', await contributor('/posts/submissions/mine', FORGED), 503);
 } finally {
   server.close();
   await closeDb();

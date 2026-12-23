@@ -192,12 +192,59 @@ export const collections = [
           // could never be applied retroactively to posts already stored.
           markdown: { bsonType: 'string', minLength: 1, maxLength: 200000 },
           draft: { bsonType: 'bool' },
+          // Provenance only. The author's email is never copied onto a post.
+          submissionId: { bsonType: ['objectId', 'null'] },
           createdAt: { bsonType: 'date' },
           updatedAt: { bsonType: 'date' },
         },
       },
     },
     indexes: [{ key: { draft: 1, publishedOn: -1 }, name: 'posts_listing' }],
+  },
+
+  {
+    /**
+     * The blog review queue. Separate from `posts` for the same reasons team
+     * submissions are separate from members: a post's _id is its slug, and a
+     * submission holds an email address and a review trail.
+     */
+    name: 'post_submissions',
+    validator: {
+      $jsonSchema: {
+        bsonType: 'object',
+        additionalProperties: false,
+        required: ['title', 'excerpt', 'category', 'tags', 'markdown', 'authorEmail',
+                   'authorName', 'status', 'reviewNote', 'createdAt', 'updatedAt'],
+        properties: {
+          _id: { bsonType: 'objectId' },
+          title: { bsonType: 'string', minLength: 1, maxLength: 250 },
+          excerpt: { bsonType: 'string', maxLength: 600 },
+          category: { bsonType: 'string', minLength: 1, maxLength: 80 },
+          tags: { bsonType: 'array', maxItems: 25, items: { bsonType: 'string' } },
+          markdown: { bsonType: 'string', minLength: 1, maxLength: 200000 },
+          authorEmail: { bsonType: 'string', minLength: 3, maxLength: 200 },
+          authorName: { bsonType: 'string', minLength: 1, maxLength: 160 },
+          status: { enum: ['draft', 'pending', 'changes_requested', 'approved', 'rejected'] },
+          reviewNote: { bsonType: 'string', maxLength: 1000 },
+          submittedAt: { bsonType: ['date', 'null'] },
+          reviewedAt: { bsonType: ['date', 'null'] },
+          reviewedBy: { bsonType: ['string', 'null'], maxLength: 200 },
+          postSlug: { bsonType: ['string', 'null'], maxLength: 120 },
+          rejectedAt: { bsonType: 'date' },
+          createdAt: { bsonType: 'date' },
+          updatedAt: { bsonType: 'date' },
+        },
+      },
+    },
+    indexes: [
+      { key: { status: 1, submittedAt: -1 }, name: 'post_submissions_queue' },
+      { key: { authorEmail: 1, updatedAt: -1 }, name: 'post_submissions_by_author' },
+      {
+        key: { rejectedAt: 1 },
+        name: 'post_submissions_rejected_ttl',
+        expireAfterSeconds: 30 * 24 * 60 * 60,
+      },
+    ],
   },
 
   {

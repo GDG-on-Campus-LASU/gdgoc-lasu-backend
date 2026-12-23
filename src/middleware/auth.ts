@@ -31,11 +31,16 @@ export type AdminIdentity =
   | { kind: 'person'; email: string; name: string }
   | { kind: 'machine' };
 
+/** Any verified Google account. `name` becomes the byline on their posts. */
+export type UserIdentity = { email: string; name: string };
+
 declare global {
   namespace Express {
     interface Request {
       /** Set by requireAdmin. Absent on every route that does not use it. */
       admin?: AdminIdentity;
+      /** Set by requireUser. */
+      user?: UserIdentity;
     }
   }
 }
@@ -73,20 +78,17 @@ function looksLikeJwt(credential: string): boolean {
 }
 
 /**
- * Verifies a Google ID token and checks the allowlist.
+ * Verifies a Google ID token. Shared by contributors and admins, so the
+ * audience, expiry and email_verified checks cannot drift apart.
  *
  * `audience` is the load-bearing argument. Without it any ID token Google ever
  * issued — to any app, for any user — would verify, because the signature is
  * genuinely Google's. The audience is what makes it a token for *us*.
  */
-async function verifyGoogle(credential: string): Promise<AdminIdentity> {
-  const clientId = googleClientId();
-  const allowed = adminEmails();
-
-  if (!clientId || allowed.length === 0) {
-    throw new HttpError(401, 'Invalid token.');
-  }
-
+async function verifyGoogleIdentity(
+  credential: string,
+  clientId: string,
+): Promise<{ email: string; name: string }> {
   let payload;
   try {
     const ticket = await google.verifyIdToken({ idToken: credential, audience: clientId });
@@ -107,7 +109,19 @@ async function verifyGoogle(credential: string): Promise<AdminIdentity> {
     throw new HttpError(403, 'That Google account has no verified email address.');
   }
 
-  const email = payload.email.toLowerCase();
+  return { email: payload.email.toLowerCase(), name: payload.name?.trim() ?? '' };
+}
+
+/** Admin only: the identity must also be on the allowlist. */
+async function verifyGoogle(credential: string): Promise<AdminIdentity> {
+  const clientId = googleClientId();
+  const allowed = adminEmails();
+
+  if (!clientId || allowed.length === 0) {
+    throw new HttpError(401, 'Invalid token.');
+  }
+
+  const { email, name } = await verifyGoogleIdentity(credential, clientId);
 
   /**
    * 403 rather than 401, and it says so plainly. They are who they say they
@@ -119,7 +133,7 @@ async function verifyGoogle(credential: string): Promise<AdminIdentity> {
     throw new HttpError(403, `${email} is not on the admin list.`);
   }
 
-  return { kind: 'person', email, name: payload.name ?? email };
+  return { kind: 'person', email, name: name || email };
 }
 
 // ── the gate ────────────────────────────────────────────────────────────────
@@ -166,6 +180,40 @@ export const requireAdmin: RequestHandler = (req, _res, next) => {
     })
     .catch(next);
 };
+
+/**
+ * Any verified Google account, admin or not. Never ADMIN_API_TOKEN: a script
+ * has no author identity, so ownership checks would be meaningless.
+ */
+async function authenticateUser(req: Request): Promise<UserIdentity> {
+  const clientId = googleClientId();
+  // Fails closed.
+  if (!clientId) throw new HttpError(503, 'Writing posts is disabled: GOOGLE_CLIENT_ID is not set.');
+
+  const credential = bearer(req);
+  if (!credential) throw new HttpError(401, 'Send an Authorization: Bearer <token> header.');
+  if (!looksLikeJwt(credential)) throw new HttpError(401, 'Invalid token.');
+
+  const { email, name } = await verifyGoogleIdentity(credential, clientId);
+  // The name is published as the byline, so the fallback must not be the whole
+  // email address. 160 is what the database accepts.
+  return { email, name: (name || email.split('@')[0]!).slice(0, 160) };
+}
+
+export const requireUser: RequestHandler = (req, _res, next) => {
+  authenticateUser(req)
+    .then((user) => {
+      req.user = user;
+      next();
+    })
+    .catch(next);
+};
+
+/** The signed-in contributor. Only for routes behind requireUser. */
+export function userIdentity(req: Request): UserIdentity {
+  if (!req.user) throw new HttpError(401, 'Sign in required.');
+  return req.user;
+}
 
 /**
  * The caller's identity, or null if they are not an admin.

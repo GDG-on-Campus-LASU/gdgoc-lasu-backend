@@ -171,7 +171,7 @@ try {
   {
     const root = await call('GET', '/');
     eq('GET / -> 200', root.status, 200);
-    eq('  lists every router', root.body.endpoints, ['/health', '/auth/me', '/team', '/team/submissions', '/tenure', '/events', '/posts', '/uploads']);
+    eq('  lists every router', root.body.endpoints, ['/health', '/auth/me', '/team', '/team/submissions', '/tenure', '/events', '/posts', '/posts/submissions', '/uploads']);
 
     const health = await call('GET', '/health');
     eq('GET /health -> 200', health.status, 200);

@@ -83,6 +83,17 @@ Bearer …` header — either a lead's Google ID token or `ADMIN_API_TOKEN`. See
 | GET | `/posts/{slug}?source=1` | ✓ | Raw Markdown, for an edit form |
 | PATCH | `/posts/{slug}` | ✓ | |
 | DELETE | `/posts/{slug}` | ✓ | |
+| GET | `/auth/user` | Google | Any verified account |
+| POST | `/posts/submissions` | Google | New draft, or `submit: true` |
+| GET | `/posts/submissions/mine` | Google | Your own posts |
+| GET, PATCH, DELETE | `/posts/submissions/mine/{id}` | Google | Delete is permanent |
+| POST | `/posts/submissions/mine/{id}/submit` | Google | Send for review |
+| POST | `/posts/submissions/mine/{id}/withdraw` | Google | Pending back to draft |
+| GET | `/posts/submissions` | ✓ | `?status=pending\|draft\|changes_requested\|approved\|rejected\|all` |
+| GET, DELETE | `/posts/submissions/{id}` | ✓ | Includes sanitised `html` |
+| POST | `/posts/submissions/{id}/approve` | ✓ | Creates the post |
+| POST | `/posts/submissions/{id}/request-changes` | ✓ | `reviewNote` required |
+| POST | `/posts/submissions/{id}/reject` | ✓ | Kept 30 days |
 | POST | `/team/submissions` | – | **Public.** multipart; the only unauthenticated write |
 | GET | `/team/submissions` | ✓ | `?status=pending\|approved\|rejected\|all` |
 | GET | `/team/submissions/{id}` | ✓ | |
@@ -418,6 +429,17 @@ One thing neither suite can cover: a **genuine** Google ID token being
 admitted. Minting one needs a browser signing in against a real OAuth client,
 so the first live sign-in is what proves the happy path. Everything that should
 be *refused* is covered, which is the half that matters if it is wrong.
+
+### Checking blog submissions
+
+```bash
+npm run smoke:blog
+```
+
+Needs `MONGODB_URI` pointing at a replica set (Atlas is one). It creates a
+throwaway `blog_smoke_*` database and drops it afterwards, and signs its own
+test tokens, so it needs no Google account or Cloudinary. Admins cannot review
+or admin-delete their own post. After deploying, run `npm run db:indexes`.
 
 ## Deploying to Vercel
 

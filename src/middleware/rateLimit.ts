@@ -9,7 +9,7 @@
  * security control. For a real one, put a WAF or an external store (Upstash,
  * Redis) in front.
  */
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler } from 'express';
 import { HttpError } from '../lib/errors.js';
 
 interface Bucket {
@@ -17,7 +17,12 @@ interface Bucket {
   resetAt: number;
 }
 
-export function rateLimit(options: { windowMs: number; max: number }): RequestHandler {
+export function rateLimit(options: {
+  windowMs: number;
+  max: number;
+  /** What to count by. Defaults to the caller's IP. */
+  key?: (req: Request) => string;
+}): RequestHandler {
   const buckets = new Map<string, Bucket>();
 
   return (req, res, next) => {
@@ -30,7 +35,7 @@ export function rateLimit(options: { windowMs: number; max: number }): RequestHa
       }
     }
 
-    const key = req.ip ?? 'unknown';
+    const key = options.key ? options.key(req) : (req.ip ?? 'unknown');
     const bucket = buckets.get(key);
 
     if (!bucket || bucket.resetAt <= now) {
