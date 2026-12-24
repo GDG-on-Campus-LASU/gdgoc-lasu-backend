@@ -59,6 +59,10 @@ never knows about a request.
 
 ## Endpoints
 
+Interactive API documentation is available at `/docs`; the OpenAPI 3.0
+document is served at `/openapi.json`. Swagger UI assets load from unpkg, so
+the docs page needs a network connection in the browser.
+
 Reads are public. Writes need an admin credential in an `Authorization:
 Bearer …` header — either a lead's Google ID token or `ADMIN_API_TOKEN`. See
 [Admin access](#admin-access).

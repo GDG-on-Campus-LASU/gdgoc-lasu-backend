@@ -18,6 +18,7 @@ import { uploadsRouter } from './modules/uploads/routes.js';
 import { healthRouter } from './modules/health/routes.js';
 import { authRouter } from './modules/auth/routes.js';
 import { tenureRouter } from './modules/tenure/routes.js';
+import { openapi } from './openapi.js';
 
 export function createApp(): Express {
   const app = express();
@@ -66,6 +67,17 @@ export function createApp(): Express {
   app.use('/posts', postsRouter);
   app.use('/uploads', uploadsRouter);
 
+  // The OpenAPI JSON is also useful to generators and API clients. Swagger UI
+  // is served at /docs and loads its static assets from the Swagger CDN.
+  app.get('/openapi.json', (_req, res) => res.json(openapi));
+  app.get('/docs', (_req, res) => {
+    res.type('html').send(`<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GDGOC LASU API — Swagger UI</title><link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"></head>
+<body><div id="swagger-ui"></div><script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script>SwaggerUIBundle({ url: '/openapi.json', dom_id: '#swagger-ui', deepLinking: true });</script></body></html>`);
+  });
+
   app.get('/', (_req, res) => {
     res.json({
       name: 'gdgoc-lasu-api',
@@ -78,6 +90,8 @@ export function createApp(): Express {
         '/events',
         '/posts',
         '/uploads',
+        '/docs',
+        '/openapi.json',
       ],
     });
   });
