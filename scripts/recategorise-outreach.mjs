@@ -1,23 +1,3 @@
-/**
- * One-off: split the old `outreach` category into the three teams it held.
- *
- * `outreach` was one category covering community management, content and
- * mentorship at once. The committee has those as three separate teams, so the
- * enum in src/modules/team/repo.ts now lists them separately and this moves
- * the existing records across.
- *
- *   node scripts/recategorise-outreach.mjs            # dry run, changes nothing
- *   node scripts/recategorise-outreach.mjs --write
- *
- * The new category is read off each record's `role`, which is where the team
- * was really recorded all along ("Mentorship Team Lead", "Content Team"). A
- * role this cannot place is reported and left alone rather than guessed at —
- * a wrong category hides somebody from the filter they belong in.
- *
- * Idempotent: it only touches documents whose category is still `outreach`, so
- * a second run reports nothing to do. Kept in the repo rather than deleted, so
- * the next person can see what was done to the data.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -25,7 +5,6 @@ import { MongoClient } from 'mongodb';
 
 const write = process.argv.includes('--write');
 
-/** Matched against `role`, first hit wins. Order matters only for overlaps. */
 const ROLE_RULES = [
   [/community\s*management|membership|outreach/i, 'community'],
   [/content/i, 'content'],
@@ -75,14 +54,6 @@ async function main() {
   try {
     const db = client.db(databaseName(uri));
 
-    /**
-     * Both collections carry a category, and a submission still awaiting
-     * review would otherwise approve into a category that no longer exists.
-     *
-     * Spelled out rather than imported from src/db.ts COLLECTIONS, so this
-     * script stays runnable with plain node and does not pull in the API's
-     * connection module. Keep them in step with that file.
-     */
     for (const name of ['team_members', 'team_submissions']) {
       const collection = db.collection(name);
       const stale = await collection.find({ category: 'outreach' }).toArray();

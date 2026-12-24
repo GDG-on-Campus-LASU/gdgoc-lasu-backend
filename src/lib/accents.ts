@@ -1,10 +1,3 @@
-/**
- * The four Google brand colours, by name.
- *
- * Rows store an accent name; components want CSS. Mapping here means the
- * database never holds a CSS string, so no stored value can inject arbitrary
- * declarations into the inline `style` attributes these feed.
- */
 export const ACCENTS = ['blue', 'green', 'red', 'yellow'] as const;
 
 export type Accent = (typeof ACCENTS)[number];
@@ -27,7 +20,6 @@ export function isAccent(value: unknown): value is Accent {
   return typeof value === 'string' && (ACCENTS as readonly string[]).includes(value);
 }
 
-/** Falls back to blue so a bad row renders rather than throwing mid-page. */
 export function accentColor(accent: string): string {
   return CSS_VAR[isAccent(accent) ? accent : 'blue'];
 }
@@ -36,7 +28,6 @@ export function accentGlow(accent: string): string {
   return GLOW[isAccent(accent) ? accent : 'blue'];
 }
 
-/** Reverses accentColor, for seeding existing `var(--google-*)` values. */
 export function accentFromCssVar(value: string): Accent {
   const found = ACCENTS.find((name) => CSS_VAR[name] === value);
   return found ?? 'blue';

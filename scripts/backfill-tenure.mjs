@@ -1,21 +1,3 @@
-/**
- * One-off: give every existing document a tenure.
- *
- * Team members and submissions predating tenures have no session recorded, and
- * the collection validators now require one. Everything already in the
- * database belongs to the session that was being run when it was written.
- *
- *   node scripts/backfill-tenure.mjs                      # dry run, changes nothing
- *   node scripts/backfill-tenure.mjs --write
- *   node scripts/backfill-tenure.mjs --write --tenure 2025/2026 --open 2026/2027
- *
- * Defaults to filing existing records under 2025/2026 and opening 2026/2027
- * for submissions, which is the handover this was written for.
- *
- * Idempotent: it only touches documents with no tenure, so a second run
- * reports nothing to do. Kept in the repo rather than deleted, so the next
- * person can see what was done to the data.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -79,18 +61,6 @@ async function main() {
     console.log(`Open for submissions -> ${OPEN_TENURE}`);
     console.log(write ? '' : '\nDRY RUN — pass --write to apply.\n');
 
-    /**
-     * Which session an untenured document belongs to.
-     *
-     * Members on record are the team that was serving, so they are the
-     * existing session. A *pending* submission is the opposite: nobody submits
-     * to join a committee that has already finished, so it is for the session
-     * being collected. Filing those under the existing session would hide them
-     * from the queue the moment it is filtered by the new one.
-     *
-     * An already-reviewed submission is history, so it stays with the session
-     * it was reviewed under.
-     */
     const groups = [
       { name: 'team_members', filter: {}, tenure: EXISTING_TENURE },
       { name: 'team_submissions', filter: { status: 'pending' }, tenure: OPEN_TENURE },

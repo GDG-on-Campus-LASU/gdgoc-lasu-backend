@@ -1,17 +1,3 @@
-/**
- * Creates the collections, validators and indexes described in db/schema.mjs.
- *
- * Usage: npm run db:indexes
- *
- * Idempotent, and the reason there is no migration ledger here: unlike a SQL
- * migration, every statement this runs is a declaration of the desired state
- * rather than a change to apply once. Re-running it is how you update a
- * validator or add an index.
- *
- * Changing the *data* is a different matter — if you ever need that, write a
- * one-off script under scripts/ and keep it, so the next person can see what
- * was done.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -19,7 +5,6 @@ import { MongoClient } from 'mongodb';
 import { collections } from '../db/schema.mjs';
 
 function loadEnv() {
-  // Vercel injects env vars directly; locally we read .env.local then .env.
   for (const file of ['.env.local', '.env']) {
     const full = path.join(process.cwd(), file);
     if (!fs.existsSync(full)) continue;
@@ -35,7 +20,6 @@ function loadEnv() {
   }
 }
 
-/** Same resolution order as src/db.ts, so both agree on which database. */
 function databaseName(uri) {
   const explicit = process.env.MONGODB_DB?.trim();
   if (explicit) return explicit;
@@ -55,8 +39,6 @@ async function applyCollection(db, existing, spec) {
       });
       console.log(`· ${spec.name} (validator updated)`);
     } catch (error) {
-      // Some shared-tier hosts restrict collMod. An out-of-date validator is
-      // worth a warning, not a failed setup — the indexes still matter.
       console.warn(`! ${spec.name}: could not update validator (${error.message})`);
     }
   } else {
@@ -68,14 +50,6 @@ async function applyCollection(db, existing, spec) {
     console.log(`→ ${spec.name} (created)`);
   }
 
-  /**
-   * Indexes a previous version of this file declared and no longer wants.
-   *
-   * An index cannot be redefined under the same name with different keys —
-   * createIndex refuses with a conflict — so a changed index is a drop of the
-   * old name plus a create of the new one. Dropping something already absent
-   * is not an error worth stopping for, which keeps this re-runnable.
-   */
   for (const name of spec.dropIndexes ?? []) {
     try {
       await db.collection(spec.name).dropIndex(name);

@@ -1,18 +1,3 @@
-/**
- * End-to-end check of every endpoint, against a real database and a real
- * Cloudinary account.
- *
- *   npm run smoke
- *
- * Safe to run against any environment, including the live one: every record it
- * creates is prefixed `zz-smoke-` and deleted again in a `finally`, and every
- * image it uploads is removed from Cloudinary. Nothing it asserts depends on
- * the seed content being present, so it is also a deploy smoke test — point it
- * at another database with MONGODB_DB and it will still pass.
- *
- * It runs the app in-process on an ephemeral port rather than against a
- * started server, so there is no port to configure and no process to clean up.
- */
 import { createRequire } from 'node:module';
 import zlib from 'node:zlib';
 import process from 'node:process';
@@ -41,8 +26,6 @@ if (!process.env.MONGODB_URI) {
   process.exit(1);
 }
 
-// ── harness ─────────────────────────────────────────────────────────────────
-
 let passed = 0;
 const failures = [];
 const notes = [];
@@ -64,8 +47,6 @@ function section(name) {
   console.log(`\n── ${name} ${'─'.repeat(Math.max(0, 60 - name.length))}`);
 }
 
-// ── a genuinely valid PNG, built rather than remembered ─────────────────────
-
 function crc32(buf) {
   let crc = ~0;
   for (const byte of buf) {
@@ -84,13 +65,12 @@ function chunk(type, data) {
   return Buffer.concat([head, data, crc]);
 }
 
-/** A real w×h opaque PNG Cloudinary can decode. */
 function makePng(w = 2, h = 2) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(w, 0);
   ihdr.writeUInt32BE(h, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // truecolour
+  ihdr[8] = 8;
+  ihdr[9] = 2;
   const raw = Buffer.concat(
     Array.from({ length: h }, () => Buffer.concat([Buffer.from([0]), Buffer.alloc(w * 3, 0x80)])),
   );
@@ -101,8 +81,6 @@ function makePng(w = 2, h = 2) {
     chunk('IEND', Buffer.alloc(0)),
   ]);
 }
-
-// ── fixtures ────────────────────────────────────────────────────────────────
 
 const TOKEN = process.env.ADMIN_API_TOKEN;
 if (!TOKEN || TOKEN.length < 24) {
@@ -132,17 +110,6 @@ async function callOn(target, method, path, { headers, body, raw } = {}) {
 
 const call = (method, path, init) => callOn(base, method, path, init);
 
-/**
- * A distinct client IP per call.
- *
- * POST /team/submissions is capped at 5 per hour per IP and the limiter counts
- * rejected requests too, so a suite that exercises the validation failures
- * would spend the allowance before reaching the cases that matter. The bucket
- * is keyed on `req.ip`, and the app sets `trust proxy`, so X-Forwarded-For
- * decides which bucket a request lands in — which is also how it will behave
- * behind Vercel's proxy. The limit itself is tested deliberately further down,
- * from a single IP.
- */
 let lastOctet = 0;
 const nextClientIp = () => `10.0.0.${(lastOctet += 1)}`;
 
@@ -164,8 +131,6 @@ async function cloudinaryExists(url) {
   }
 }
 
-// ── the tests ───────────────────────────────────────────────────────────────
-
 try {
   section('health and discovery');
   {
@@ -186,14 +151,6 @@ try {
 
   section('admin auth');
   {
-    /**
-     * Both credentials are tested as far as they can be without a browser.
-     * The shared token is exercised end to end; a real Google ID token cannot
-     * be minted from a script, so what is checked here is that the Google
-     * path refuses everything it should. Whether GOOGLE_CLIENT_ID is set or
-     * not, every assertion below holds — the suite is the same on a
-     * deployment that has only the token.
-     */
     const googleReady = Boolean(process.env.GOOGLE_CLIENT_ID) && Boolean(process.env.ADMIN_EMAILS);
     notes.push(googleReady
       ? 'Google sign-in is configured, so a lead can be refused or admitted by email. A real ID token still cannot be minted from a script, so only the refusal paths are covered here.'
@@ -208,7 +165,6 @@ try {
     eq('  identified as a machine, not a person', me.body, { admin: { kind: 'machine' } });
     ok('  and carries no email', !JSON.stringify(me.body).includes('@'), JSON.stringify(me.body));
 
-    // Three base64url segments, so it takes the Google path when configured.
     const forged = 'eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6ImF0dGFja2VyQGV4YW1wbGUuaW52YWxpZCIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlfQ.bm90LWEtcmVhbC1zaWduYXR1cmU';
     const forgedRes = await call('GET', '/auth/me', { headers: { Authorization: `Bearer ${forged}` } });
     eq('an unsigned JWT claiming an email -> 401', forgedRes.status, 401);
@@ -355,6 +311,18 @@ try {
       highlights: ['one', 'two'], cta: { label: 'Go', href: '/events' } } });
     eq('POST /events valid -> 201', dated.status, 201);
     created.events.push(`${SLUG}-event-june`);
+
+    const auto = await call('POST', '/events', { headers: json, body: {
+      title: `${SLUG} Auto Id!`, label: 'L', summary: 'S', dateText: 'D', accent: 'blue',
+      cta: { label: 'Go', href: '/events' } } });
+    eq('POST /events without id -> 201', auto.status, 201);
+    if (auto.body?.event?.id) created.events.push(auto.body.event.id);
+    eq('  id is derived from the title', auto.body?.event?.id, `${SLUG.toLowerCase()}-auto-id`);
+    const auto2 = await call('POST', '/events', { headers: json, body: {
+      title: `${SLUG} Auto Id!`, label: 'L', summary: 'S', dateText: 'D', accent: 'blue',
+      cta: { label: 'Go', href: '/events' } } });
+    if (auto2.body?.event?.id) created.events.push(auto2.body.event.id);
+    eq('  a clashing title gets a -2 suffix', auto2.body?.event?.id, `${SLUG.toLowerCase()}-auto-id-2`);
     eq('  dates round-trip as ISO days', [dated.body.event.startDate, dated.body.event.endDate], ['2026-06-01', '2026-06-03']);
     eq('  dateText surfaces as `date`', dated.body.event.date, 'June');
     eq('  timeText surfaces as `time`', dated.body.event.time, '4:00 PM WAT');
@@ -414,7 +382,6 @@ try {
         id: `${SLUG}-event-june`, title: 'Clash', label: 'L', summary: 'S', dateText: 'D', accent: 'red',
         cta: { label: 'Go', href: '/x' } } })).status, 409);
 
-    // The CHECK constraint that could not move to a JSON Schema validator.
     const crossField = await call('PATCH', `/events/${SLUG}-event-june`, { headers: json, body: { startDate: '2026-06-20' } });
     eq('PATCH startDate past the stored endDate -> 400', crossField.status, 400);
     eq('  names the field', crossField.body.details?.[0]?.path, 'endDate');
@@ -429,7 +396,6 @@ try {
     eq('PATCH cannot rewrite the id -> 400',
       (await call('PATCH', `/events/${SLUG}-event-june`, { headers: json, body: { id: 'other' } })).status, 400);
 
-    // Ordering: the aggregation that restores "NULLS LAST".
     await call('POST', '/events', { headers: json, body: {
       id: `${SLUG}-event-rolling`, title: 'Rolling', label: 'L', summary: 'S', dateText: 'Applications open now',
       accent: 'yellow', sortOrder: 9100, cta: { label: 'Go', href: '/x' } } });
@@ -532,8 +498,6 @@ try {
 
   section('uploads — real Cloudinary');
   {
-    // Same resolution the app uses, so the Admin API checks talk to the same
-    // account the uploads went to.
     cloudinary.config({ ...cloudinaryCredentials(), secure: true });
 
     const meta = await call('GET', '/uploads');
@@ -636,9 +600,6 @@ try {
       email: 'zz-smoke-one@example.invalid',
     };
 
-    // The mounting-order trap: /team/:id accepts a slug, so if the team router
-    // came first this would 404 as "no member with slug submissions" instead
-    // of 401 from requireAdmin.
     const ordering = await call('GET', '/team/submissions');
     eq('GET /team/submissions is not swallowed by /team/:id -> 401', ordering.status, 401);
 
@@ -651,7 +612,6 @@ try {
     eq('POST with a non-image photo -> 400',
       (await submit(valid, Buffer.from('<html>x</html>'))).status, 400);
 
-    // An untouched optional input posts as "", which must not be a 400.
     const blanks = await submit({ ...valid, note: '', social_github: '', social_website: '' });
     eq('POST with empty optional strings -> 201', blanks.status, 201);
     eq('  returns only { submitted: true }', blanks.body, { submitted: true });
@@ -746,7 +706,6 @@ try {
 
     eq('approving twice -> 409', (await call('POST', `/team/submissions/${photoOne.id}/approve`, { headers: json, body: {} })).status, 409);
 
-    // The published member must never carry the submitter's email.
     const publicMember = await call('GET', `/team/${member.slug}`);
     ok('GET /team/<slug> exposes no email', !JSON.stringify(publicMember.body).includes('example.invalid'));
     ok('GET /team exposes no email',
@@ -780,7 +739,6 @@ try {
       return submitCall('POST', '/team/submissions', { raw: f });
     };
 
-    // Same name as the member approved above, so the derived slug is taken.
     await submitOne('zz-smoke-three@example.invalid', 'Zz Smoke Photo Person');
     const dup = (await call('GET', '/team/submissions', { headers: auth })).body.submissions
       .find((s) => s.email === 'zz-smoke-three@example.invalid');
@@ -790,7 +748,6 @@ try {
     eq('a colliding derived slug gets a numeric suffix', second.body.member.slug, 'zz-smoke-photo-person-2');
     created.team.push(second.body.member.id);
 
-    // Rejection.
     const f = new FormData();
     f.set('name', 'Zz Smoke Rejected');
     f.set('role', 'Volunteer');
@@ -816,7 +773,6 @@ try {
     eq('  imageUrl cleared', afterReject.imageUrl, null);
     ok('  the photo is gone from Cloudinary', !(await cloudinaryExists(rejectedImage)));
 
-    // rejectedAt drives the 30-day TTL and is not part of the API shape.
     const docs = await getCollection(COLLECTIONS.submissions);
     const raw = await docs.findOne({ email: 'zz-smoke-four@example.invalid' });
     ok('  rejectedAt stamped, so the TTL index will expire it', raw?.rejectedAt instanceof Date, String(raw?.rejectedAt));
@@ -828,7 +784,6 @@ try {
     eq('reject an unknown submission -> 404',
       (await call('POST', '/team/submissions/ffffffffffffffffffffffff/reject', { headers: json, body: {} })).status, 404);
 
-    // Rejecting frees the email to submit again.
     eq('the same email may submit again after rejection',
       (await submitOne('zz-smoke-four@example.invalid', 'Zz Smoke Retry')).status, 201);
     const retried = (await call('GET', '/team/submissions', { headers: auth })).body.submissions
@@ -857,7 +812,6 @@ try {
     eq('PATCH /tenure without a token -> 401', (await call('PATCH', '/tenure', { body: { current } })).status, 401);
     eq('PATCH /tenure {} -> 400', (await call('PATCH', '/tenure', { headers: json, body: {} })).status, 400);
 
-    // The pattern alone would accept these; the second year must follow the first.
     for (const bad of ['2025/2027', '2026/2025', '2025/26', 'current', '']) {
       eq(`PATCH /tenure current=${JSON.stringify(bad)} -> 400`,
         (await call('PATCH', '/tenure', { headers: json, body: { current: bad } })).status, 400);
@@ -865,7 +819,6 @@ try {
     eq('PATCH /tenure with an unknown field -> 400',
       (await call('PATCH', '/tenure', { headers: json, body: { previous: '2024/2025' } })).status, 400);
 
-    // Default listing follows the current session, and nothing else.
     const scoped = await call('GET', '/team');
     eq('GET /team echoes the session it answered for', scoped.body.tenure, current);
     ok('  every member is from that session', scoped.body.members.every((m) => m.tenure === current),
@@ -888,8 +841,6 @@ try {
     eq('GET /team for a session with nobody in it -> 200', empty.status, 200);
     eq('  and an empty list', empty.body.members, []);
 
-    // A member added by hand lands in the session being collected, not the
-    // one on the site — which is what adding somebody now almost always means.
     const added = await call('POST', '/team', { headers: json, body: {
       slug: 'zz-smoke-tenure-default', name: 'Zz Tenure Default', role: 'R',
       category: 'technical', accent: 'blue', sortOrder: 9400 } });
@@ -911,7 +862,6 @@ try {
         slug: 'zz-smoke-tenure-bad', name: 'X', role: 'R', category: 'design',
         accent: 'red', tenure: '2019/2021' } })).status, 400);
 
-    // The whole point: the same person can serve two sessions under one slug.
     const sameSlugA = await call('POST', '/team', { headers: json, body: {
       slug: 'zz-smoke-returning', name: 'Zz Returning Member', role: 'Member',
       category: 'leads', accent: 'green', tenure: '2019/2020', sortOrder: 9402 } });
@@ -931,7 +881,6 @@ try {
     const bySlug = await call('GET', '/team/zz-smoke-returning');
     eq('GET /team/<slug> resolves to the most recent session', bySlug.body.member.tenure, '2020/2021');
 
-    // Turning the site over is one call.
     const flipped = await call('PATCH', '/tenure', { headers: json, body: { current: '2020/2021' } });
     eq('PATCH /tenure -> 200', flipped.status, 200);
     eq('  current changed', flipped.body.current, '2020/2021');
@@ -1036,11 +985,6 @@ try {
     await new Promise((r) => freshServer.once('listening', r));
     const freshBase = `http://127.0.0.1:${freshServer.address().port}`;
 
-    /**
-     * Deliberately invalid bodies: the limiter runs before multer and before
-     * validation, so these are counted without creating any submissions to
-     * clean up afterwards.
-     */
     const ip = nextClientIp();
     const statuses = [];
     for (let i = 0; i < 6; i += 1) {

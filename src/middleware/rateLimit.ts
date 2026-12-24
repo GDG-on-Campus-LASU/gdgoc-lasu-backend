@@ -1,14 +1,3 @@
-/**
- * A small fixed-window limiter, mostly to stop a loose script hammering the
- * public reads.
- *
- * Understand the limit before relying on it: the counters live in this
- * process's memory. On Vercel each serverless instance keeps its own, so the
- * effective ceiling is this number times however many instances are warm, and
- * it resets whenever an instance is recycled. It is a speed bump, not a
- * security control. For a real one, put a WAF or an external store (Upstash,
- * Redis) in front.
- */
 import type { RequestHandler } from 'express';
 import { HttpError } from '../lib/errors.js';
 
@@ -23,7 +12,6 @@ export function rateLimit(options: { windowMs: number; max: number }): RequestHa
   return (req, res, next) => {
     const now = Date.now();
 
-    // Bound the map so a flood of distinct IPs cannot grow it without limit.
     if (buckets.size > 10_000) {
       for (const [key, bucket] of buckets) {
         if (bucket.resetAt <= now) buckets.delete(key);

@@ -1,16 +1,3 @@
-/**
- * Seed data for the `team_members` collection.
- *
- * This is not what the API serves at runtime — requests go through
- * src/modules/team/repo.ts, which queries MongoDB. This file is the input to
- * `npm run db:seed` and nothing else.
- *
- * Once the database is seeded, edit members through the API, not here.
- * Array order sets the initial `sortOrder`.
- *
- * Social links that were the placeholder '#' in the old static file have been
- * dropped: the UI hides an icon it has no URL for, which beats a dead link.
- */
 import type { TeamMemberSeed } from '../modules/team/repo.js';
 
 export const teamSeed: TeamMemberSeed[] = [

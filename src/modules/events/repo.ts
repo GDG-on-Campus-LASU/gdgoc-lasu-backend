@@ -1,25 +1,9 @@
-/**
- * Events content layer. Same contract as app/lib/team.ts: pages import from
- * here, never a query, and never learn whether a document came from MongoDB or
- * seeds.
- *
- * `GdgEvent` keeps the field names the pages and calendar already use
- * (`date`, `time`, `color`) while the document stores `dateText`, `timeText`
- * and an accent name. The mapping lives in `fromDoc`.
- *
- * `startDate`/`endDate` are stored as ISO day strings ("2026-03-14"), not BSON
- * dates. A calendar day is not an instant: stored as a Date it acquires a
- * midnight-UTC time that shifts the day for anyone reading it in another zone.
- * Strings also compare and sort correctly in this format, which is all the
- * calendar queries need.
- */
 import { z } from 'zod';
 import { COLLECTIONS, getCollection, isDuplicateKey } from '../../db.js';
 import { ConflictError, HttpError } from '../../lib/errors.js';
 import { accentColor, ACCENTS } from '../../lib/accents.js';
 import { toIsoDay } from '../../lib/dates.js';
 
-/** The shape app/data/events.ts supplies. */
 export interface EventSeed {
   id: string;
   title: string;
@@ -39,23 +23,15 @@ export interface EventSeed {
   cta: { label: string; href: string };
 }
 
-/** What components render. Unchanged from the original static interface. */
 export interface GdgEvent {
   id: string;
   title: string;
   label: string;
   summary: string;
-  /** Human status line, e.g. "Applications open now". */
   date: string;
   dateNote: string;
-  /**
-   * ISO day ("YYYY-MM-DD"). Required for the event to appear on the calendar;
-   * absent for rolling programmes that have no single date.
-   */
   startDate?: string;
-  /** Last day of a multi-day event. Absent for single-day events. */
   endDate?: string;
-  /** e.g. "4:00 PM WAT". */
   time?: string;
   duration: string;
   format: string;
@@ -66,7 +42,6 @@ export interface GdgEvent {
   cta: { label: string; href: string };
 }
 
-/** What the admin dashboard reads and can send back to PATCH unchanged. */
 export interface AdminEvent {
   id: string;
   title: string;
@@ -90,14 +65,11 @@ export interface AdminEvent {
   updatedAt: string;
 }
 
-// ── validation ──────────────────────────────────────────────────────────────
-
 const isoDay = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected an ISO day, YYYY-MM-DD')
   .refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)), 'Not a real date');
 
-// Internal path or http(s) URL — this lands in an href.
 const ctaHref = z
   .string()
   .trim()
@@ -108,21 +80,14 @@ const ctaHref = z
     'Must be a site path, an anchor, or an http(s) URL',
   );
 
-/**
- * Every optional field is `.optional()`, never `.default()`.
- *
- * That is load-bearing, not style: `.partial()` does NOT strip a `.default()`,
- * so a schema with defaults would turn `PATCH {}` into "set dateNote,
- * duration, format, venue, seats and highlights to empty" — silent data loss
- * on an empty body. Defaults are applied once, at insert, in `createEvent`.
- */
 const eventFields = z.object({
   id: z
     .string()
     .trim()
     .min(1)
     .max(100)
-    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Must be lowercase words joined by single hyphens'),
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Must be lowercase words joined by single hyphens')
+    .optional(),
   title: z.string().trim().min(1).max(200),
   label: z.string().trim().min(1).max(100),
   summary: z.string().trim().min(1).max(2000),
@@ -150,21 +115,8 @@ const DATE_ORDER_ISSUE = {
   path: ['endDate'],
 };
 
-/** POST: the full record. */
 export const eventInput = eventFields.refine(datesOrdered, DATE_ORDER_ISSUE);
 
-/**
- * PATCH: every field optional, and `id` is not rewritable once set (it is the
- * document key and /events anchors link to it).
- *
- * `highlights` and `cta` replace wholesale rather than merging — they are a
- * single field each, so there is no partial update to express.
- *
- * This refinement only catches a bad range sent in one request. Patching just
- * `startDate` to after an existing `endDate` is caught in `updateEvent`, which
- * compares against the stored document — MongoDB's schema validation cannot
- * compare two fields to each other, so the old SQL CHECK lives in code now.
- */
 export const eventPatch = eventFields
   .omit({ id: true })
   .partial()
@@ -173,9 +125,6 @@ export const eventPatch = eventFields
 
 export type EventInput = z.infer<typeof eventFields>;
 
-// ── mapping ─────────────────────────────────────────────────────────────────
-
-/** The stored document. `_id` is the human-readable event id. */
 export interface EventDoc {
   _id: string;
   title: string;
@@ -247,17 +196,31 @@ function fromDoc(doc: EventDoc): GdgEvent {
 
 const events = () => getCollection<EventDoc>(COLLECTIONS.events);
 
-// ── reads ───────────────────────────────────────────────────────────────────
+function slugifyTitle(value: string): string {
+  const base = value
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 90)
+    .replace(/-+$/, '');
+  return base || 'event';
+}
+
+async function availableEventId(base: string): Promise<string> {
+  const collection = await events();
+  for (let suffix = 1; suffix <= 50; suffix += 1) {
+    const candidate = suffix === 1 ? base : `${base}-${suffix}`;
+    if (!(await collection.findOne({ _id: candidate }, { projection: { _id: 1 } }))) {
+      return candidate;
+    }
+  }
+  throw new ConflictError(`Could not derive a free id from "${base}". Pass an explicit "id".`);
+}
 
 export async function getEvents(
   { admin = false }: { admin?: boolean } = {},
 ): Promise<(GdgEvent | AdminEvent)[]> {
-  /**
-   * The old query ended `ORDER BY sort_order, start_date ASC NULLS LAST`. In
-   * BSON sort order null comes *first* ascending, so a dateless programme
-   * would jump to the top of the list. `_undated` restores "nulls last"
-   * without changing the stored documents.
-   */
   const docs = await (await events())
     .aggregate<EventDoc>([
       { $match: admin ? {} : { published: true } },
@@ -280,12 +243,11 @@ export async function getEventById(
   return admin ? toAdminEvent(doc) : fromDoc(doc);
 }
 
-// ── writes ──────────────────────────────────────────────────────────────────
-
 export async function createEvent(input: EventInput): Promise<GdgEvent> {
   const now = new Date();
+  const id = input.id ?? (await availableEventId(slugifyTitle(input.title)));
   const doc: EventDoc = {
-    _id: input.id,
+    _id: id,
     title: input.title,
     label: input.label,
     summary: input.summary,
@@ -312,7 +274,7 @@ export async function createEvent(input: EventInput): Promise<GdgEvent> {
     return fromDoc(doc);
   } catch (error) {
     if (isDuplicateKey(error)) {
-      throw new ConflictError(`An event with the id "${input.id}" already exists.`);
+      throw new ConflictError(`An event with the id "${id}" already exists.`);
     }
     throw error;
   }
@@ -327,9 +289,6 @@ export async function updateEvent(
   const existing = await collection.findOne({ _id: id });
   if (!existing) return null;
 
-  // The range has to be checked against what is already stored: a patch that
-  // moves only one end can still invert the range, and no database-level
-  // constraint is watching for it any more.
   const startDate = patch.startDate !== undefined ? patch.startDate : existing.startDate;
   const endDate = patch.endDate !== undefined ? patch.endDate : existing.endDate;
   if (startDate && endDate && endDate < startDate) {

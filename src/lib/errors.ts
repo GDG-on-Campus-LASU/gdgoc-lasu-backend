@@ -1,8 +1,3 @@
-/**
- * The error vocabulary. Every one carries the HTTP status it should become, so
- * the error middleware stays a lookup rather than a pile of instanceof checks
- * that has to be kept in step with the routes.
- */
 export class HttpError extends Error {
   readonly status: number;
   readonly details?: { path: string; message: string }[];
@@ -36,11 +31,6 @@ export class UploadRejectedError extends HttpError {
   }
 }
 
-/**
- * The image store itself is misconfigured or unreachable — not the caller's
- * fault, so 503 rather than 400. The usual cause is missing or wrong
- * Cloudinary credentials on the deployment.
- */
 export class UploadStoreError extends HttpError {
   constructor(message: string) {
     super(503, message);

@@ -1,16 +1,3 @@
-/**
- * /posts — the blog.
- *
- * Two things worth knowing:
- *
- * - Drafts are not public. They are excluded from the list and 404 on direct
- *   access unless the caller is an admin. Pass `?includeDrafts=1` with an
- *   admin credential to see them.
- * - `html` is sanitised server-side on every read, so a client can drop it
- *   into a page. `?source=1` returns the raw Markdown instead, for an edit
- *   form, and is admin-only — unsanitised input should never reach a browser
- *   that might render it.
- */
 import { Router } from 'express';
 import { asyncHandler } from '../../middleware/asyncHandler.js';
 import { isAdmin, requireAdmin } from '../../middleware/auth.js';
@@ -79,8 +66,6 @@ postsRouter.get(
 
     const post = await getPostBySlug(pathParam(req, 'slug'));
 
-    // A draft is indistinguishable from a missing post to the public: saying
-    // "this exists but you may not see it" leaks the slug of unreleased work.
     if (!post || (post.draft && !admin)) throw new NotFoundError('No such post.');
 
     res.json({ post });
