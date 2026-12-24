@@ -1,10 +1,3 @@
-/**
- * Builds the Express app.
- *
- * Kept separate from the listener so the same app object serves both the local
- * server (src/server.ts) and the serverless entry point (api/index.ts). Only
- * the transport differs between them.
- */
 import express, { type Express } from 'express';
 import cors from 'cors';
 import { corsOrigins } from './env.js';
@@ -24,22 +17,14 @@ import { openapi } from './openapi.js';
 export function createApp(): Express {
   const app = express();
 
-  // Behind Vercel's proxy, so req.ip should be the caller rather than the edge.
   app.set('trust proxy', 1);
 
-  // No Express version banner in response headers.
   app.disable('x-powered-by');
 
   const origins = corsOrigins();
 
   app.use(
     cors({
-      /**
-       * With CORS_ORIGINS unset, no browser origin is allowed and only
-       * server-to-server callers (which do not enforce CORS) get through.
-       * That is the safe default: a misconfigured deployment refuses browser
-       * writes rather than accepting them from anywhere.
-       */
       origin: origins.length > 0 ? origins : false,
       methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization'],
@@ -47,8 +32,6 @@ export function createApp(): Express {
     }),
   );
 
-  // 1 MB is generous for these records and keeps a huge body from tying up the
-  // process. Images do not come through here; they go to /uploads as multipart.
   app.use(express.json({ limit: '1mb' }));
 
   app.use(rateLimit({ windowMs: 60_000, max: 240 }));
@@ -56,11 +39,6 @@ export function createApp(): Express {
   app.use('/health', healthRouter);
   app.use('/auth', authRouter);
 
-  /**
-   * Before /team, and it has to stay that way: `/team/:id` accepts a slug, so
-   * the team router would match /team/submissions and look for a member whose
-   * slug is "submissions".
-   */
   app.use('/team/submissions', submissionsRouter);
   app.use('/team', teamRouter);
   app.use('/tenure', tenureRouter);
@@ -70,8 +48,6 @@ export function createApp(): Express {
   app.use('/posts', postsRouter);
   app.use('/uploads', uploadsRouter);
 
-  // The OpenAPI JSON is also useful to generators and API clients. Swagger UI
-  // is served at /docs and loads its static assets from the Swagger CDN.
   app.get('/openapi.json', (_req, res) => res.json(openapi));
   app.get('/docs', (_req, res) => {
     res.type('html').send(`<!doctype html>

@@ -1,12 +1,3 @@
-/**
- * One place that decides what an exception becomes.
- *
- * Error policy: the caller gets a stable `{ error, details? }` body and
- * nothing about our internals. Unexpected exceptions are logged server-side
- * and answered with a bare 500 — driver errors carry collection names, index
- * definitions and sometimes the offending document, none of which belongs in
- * a public response.
- */
 import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { ZodError } from 'zod';
 import { HttpError } from '../lib/errors.js';
@@ -52,14 +43,11 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, _next) => {
     return;
   }
 
-  // A malformed document id in a path means the record cannot exist, which is
-  // a 404 to the caller rather than a database error.
   if (isMalformedId(error)) {
     res.status(404).json({ error: 'Not found.' });
     return;
   }
 
-  // multer's own size guard, in case a request slips past the route check.
   if (typeof error === 'object' && error !== null && 'code' in error) {
     const code = (error as { code?: string }).code;
     if (code === 'LIMIT_FILE_SIZE') {

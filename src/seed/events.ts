@@ -1,13 +1,3 @@
-/**
- * Seed data for the `events` collection, plus the static format blurbs.
- *
- * `eventsSeed` is the input to `npm run db:seed` and nothing else. Requests
- * are served from MongoDB via src/modules/events/repo.ts.
- *
- * The website's `eventFormats` blurbs are deliberately NOT here. They are page
- * copy describing the kinds of thing we run, not records anyone edits per
- * event, so they stay in the website repo where they are rendered.
- */
 import type { EventSeed } from '../modules/events/repo.js';
 
 export const eventsSeed: EventSeed[] = [
@@ -80,5 +70,4 @@ export const eventsSeed: EventSeed[] = [
     ],
     cta: { label: 'Read the session breakdown', href: '/blog/builders-jam-2026' },
   },];
-
 

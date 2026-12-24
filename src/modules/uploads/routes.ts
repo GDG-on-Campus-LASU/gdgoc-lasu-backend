@@ -1,11 +1,3 @@
-/**
- * /uploads — put an image in the Blob store and get a URL back.
- *
- * Upload and record are two steps on purpose: upload first, then send the
- * returned URL when creating or patching the record. A failed upload then
- * leaves no half-written row, and a failed write leaves only an unreferenced
- * blob, which is cheap and harmless.
- */
 import { Router } from 'express';
 import multer from 'multer';
 import { asyncHandler } from '../../middleware/asyncHandler.js';
@@ -13,20 +5,8 @@ import { requireAdmin } from '../../middleware/auth.js';
 import { UploadRejectedError } from '../../lib/errors.js';
 import { ALLOWED_IMAGE_TYPES, MAX_UPLOAD_BYTES, storeImage } from '../../lib/uploads.js';
 
-/**
- * Folders a caller may write to. Anything else, including a path with "..", is
- * refused.
- *
- * `submissions` holds photos from the public submission form until a lead
- * approves them, at which point the image is moved to `team`.
- */
 const ALLOWED_PREFIXES = ['team', 'events', 'blog', 'submissions'] as const;
 
-/**
- * Memory storage, not disk: serverless filesystems are ephemeral, the 6 MB cap
- * makes buffering safe, and the bytes have to be in hand anyway to sniff the
- * file's real type before it is stored.
- */
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 },

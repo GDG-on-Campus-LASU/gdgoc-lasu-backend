@@ -1,18 +1,3 @@
-/**
- * Does admin auth fail closed in every configuration?
- *
- *   npm run smoke:auth
- *
- * Separate from `npm run smoke` because it rewrites ADMIN_API_TOKEN,
- * GOOGLE_CLIENT_ID and ADMIN_EMAILS between requests, which would break every
- * later section of that suite. It writes nothing to the database.
- *
- * What it cannot check: that a genuine Google ID token for an allowlisted
- * address is admitted. Minting one needs a browser sign-in against a real
- * OAuth client, so the first live sign-in is what proves the happy path. What
- * is covered here is every way in which a request should be *refused* — which
- * is the half that matters if it is wrong.
- */
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
@@ -41,7 +26,6 @@ const server = createApp().listen(0);
 await new Promise((resolve) => server.once('listening', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 
-/** Header and payload claiming an allowlisted address; signature is nonsense. */
 const FORGED =
   'eyJhbGciOiJSUzI1NiJ9.eyJlbWFpbCI6ImxlYWRAZ21haWwuY29tIiwiZW1haWxfdmVyaWZpZWQiOnRydWV9.c2ln';
 
@@ -77,7 +61,6 @@ async function adminEventView(credential) {
   return (await fetch(`${base}/events?view=admin`, { headers: bearer(credential) })).status;
 }
 
-/** Absent keys are deleted, not set empty: an empty string is its own case. */
 function configure({ token, clientId, emails }) {
   for (const [key, value] of [
     ['ADMIN_API_TOKEN', token],

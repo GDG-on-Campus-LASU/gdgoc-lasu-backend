@@ -1,22 +1,3 @@
-/**
- * Loads the bundled seed content into an empty (or partly empty) database.
- *
- *   npm run db:seed            insert what is missing, leave existing docs alone
- *   npm run db:seed -- --force overwrite existing docs from the seed files too
- *
- * Plain insert is the default on purpose. Once the team starts editing through
- * the API, the seed files are a historical snapshot — re-running this without
- * --force must never silently revert somebody's edit.
- *
- * Sources: src/seed/team.ts, src/seed/events.ts and src/seed/posts/*.md. Reading
- * the .ts files directly needs Node 22.18+ (native type stripping).
- *
- * There is no transaction around the whole seed: that needs a replica set, so
- * it would work on Atlas and fail against a plain local mongod. It is not
- * needed, because every write here is an idempotent upsert — a run that dies
- * halfway leaves the documents that landed, and re-running fills in the rest
- * without touching them.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -26,12 +7,6 @@ import { DEFAULT_TENURE, nextTenure } from '../src/lib/tenure.ts';
 
 const force = process.argv.includes('--force');
 
-/**
- * The session the bundled seed team belongs to.
- *
- * Overridable, because a fresh deployment later on would be seeding a
- * different year's committee: `npm run db:seed -- --tenure 2027/2028`.
- */
 const tenureAt = process.argv.indexOf('--tenure');
 const SEED_TENURE = tenureAt !== -1 && process.argv[tenureAt + 1] ? process.argv[tenureAt + 1] : DEFAULT_TENURE;
 
@@ -51,7 +26,6 @@ function loadEnv() {
   }
 }
 
-/** Same resolution order as src/db.ts, so both agree on which database. */
 function databaseName(uri) {
   const explicit = process.env.MONGODB_DB?.trim();
   if (explicit) return explicit;
@@ -83,14 +57,6 @@ function readBlogPosts() {
     });
 }
 
-/**
- * One upsert per seed document.
- *
- * Without --force the whole document goes in `$setOnInsert`, so an existing
- * document is matched and left exactly as it is. With --force the content
- * fields move to `$set` and only `createdAt` stays insert-only — overwriting
- * an edit should not also rewrite when the record first appeared.
- */
 function upsert(filter, content, now) {
   if (!force) {
     return {
@@ -114,9 +80,6 @@ function upsert(filter, content, now) {
 async function write(db, name, operations) {
   if (operations.length === 0) return 0;
 
-  // ordered: false so one rejected document does not stop the rest. bulkWrite
-  // still throws afterwards, so a validator failure is reported rather than
-  // quietly skipped.
   const result = await db.collection(name).bulkWrite(operations, { ordered: false });
   return result.upsertedCount + (force ? result.modifiedCount : 0);
 }
@@ -214,12 +177,6 @@ async function main() {
     const db = client.db(databaseName(uri));
     const now = new Date();
 
-    /**
-     * The tenure settings, if they are not already there.
-     *
-     * $setOnInsert so a re-run never drags the site back to the seed's session
-     * after somebody has turned it over to a new committee.
-     */
     const settings = await db.collection('settings').updateOne(
       { _id: 'tenure' },
       {
