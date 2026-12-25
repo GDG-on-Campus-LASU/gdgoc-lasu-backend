@@ -11,7 +11,6 @@ import { COLLECTIONS, getCollection, withTransaction } from '../../db.js';
 import { ConflictError, HttpError, NotFoundError } from '../../lib/errors.js';
 import {
   availablePostSlug,
-  estimateReadingTime,
   insertPost,
   renderMarkdown,
   slugField,
@@ -109,15 +108,21 @@ function toOwn(doc: SubmissionDoc, withMarkdown: boolean) {
 }
 
 /** Admin-only: carries the author's and reviewer's emails. */
-function toAdmin(doc: SubmissionDoc, withMarkdown: boolean) {
+function toAdmin(doc: SubmissionDoc, withMarkdown: boolean, words = wordCount(doc.markdown)) {
   return {
     ...toOwn(doc, withMarkdown),
     authorName: doc.authorName,
     authorEmail: doc.authorEmail,
     reviewedAt: doc.reviewedAt?.toISOString() ?? null,
     reviewedBy: doc.reviewedBy ?? null,
-    readingTime: estimateReadingTime(doc.markdown),
+    readingTime: Math.max(1, Math.round(words / 200)),
   };
+}
+
+const LIST_LIMIT = 100;
+
+function wordCount(markdown: string): number {
+  return markdown.trim().split(/\s+/).filter(Boolean).length;
 }
 
 const submissions = () => getCollection<SubmissionDoc>(COLLECTIONS.postSubmissions);
@@ -187,7 +192,11 @@ export async function createSubmission(
 }
 
 export async function getOwnSubmissions(email: string) {
-  const docs = await (await submissions()).find({ authorEmail: email }).sort({ updatedAt: -1 }).toArray();
+  const docs = await (await submissions())
+    .find({ authorEmail: email }, { projection: { markdown: 0 } })
+    .sort({ updatedAt: -1 })
+    .limit(LIST_LIMIT)
+    .toArray();
   return docs.map((doc) => toOwn(doc, false));
 }
 
@@ -247,9 +256,16 @@ export async function deleteOwnSubmission(id: string, email: string): Promise<vo
 // ── admin ───────────────────────────────────────────────────────────────────
 
 export async function getSubmissions(status: SubmissionStatus | 'all') {
-  const docs = await (await submissions()).find(status === 'all' ? {} : { status }).toArray();
-  const when = (d: SubmissionDoc) => (d.submittedAt ?? d.updatedAt).getTime();
-  return docs.sort((a, b) => when(b) - when(a)).map((doc) => toAdmin(doc, false));
+  const docs = await (await submissions())
+    .aggregate<SubmissionDoc & { words: number }>([
+      { $match: status === 'all' ? {} : { status } },
+      { $sort: { submittedAt: -1, updatedAt: -1 } },
+      { $limit: LIST_LIMIT },
+      { $addFields: { words: { $size: { $regexFindAll: { input: '$markdown', regex: /\S+/ } } } } },
+      { $project: { markdown: 0 } },
+    ])
+    .toArray();
+  return docs.map((doc) => toAdmin(doc, false, doc.words));
 }
 
 export async function getSubmission(id: string) {

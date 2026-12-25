@@ -23,6 +23,10 @@ API, `src/seed/*` is a historical snapshot and re-running the seeder will not
 revert anyone's edits. Use `npm run db:seed -- --force` only if you genuinely
 want the seed files to win.
 
+`MONGODB_URI` must point at a replica set (Atlas is one): approving team and blog
+submissions uses transactions, which a standalone `mongod` rejects. After
+deploying, run `npm run db:setup` so new collections, indexes and validators exist.
+
 Required environment: `MONGODB_URI`, and at least one admin credential —
 `ADMIN_API_TOKEN` for scripts, `GOOGLE_CLIENT_ID` with `ADMIN_EMAILS` for
 people. For uploads you also need `CLOUDINARY_URL`. For browser clients,
