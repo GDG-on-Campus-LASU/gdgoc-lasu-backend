@@ -12,10 +12,15 @@ export type AdminIdentity =
   | { kind: 'person'; email: string; name: string }
   | { kind: 'machine' };
 
+/** Any verified Google account. `name` becomes the byline on their posts. */
+export type UserIdentity = { email: string; name: string };
+
 declare global {
   namespace Express {
     interface Request {
       admin?: AdminIdentity;
+      /** Set by requireUser. */
+      user?: UserIdentity;
     }
   }
 }
@@ -39,14 +44,10 @@ function looksLikeJwt(credential: string): boolean {
   return /^[\w-]+\.[\w-]+\.[\w-]+$/.test(credential);
 }
 
-async function verifyGoogle(credential: string): Promise<AdminIdentity> {
-  const clientId = googleClientId();
-  const allowed = adminEmails();
-
-  if (!clientId || allowed.length === 0) {
-    throw new HttpError(401, 'Invalid token.');
-  }
-
+async function verifyGoogleIdentity(
+  credential: string,
+  clientId: string,
+): Promise<{ email: string; name: string }> {
   let payload;
   try {
     const ticket = await google.verifyIdToken({ idToken: credential, audience: clientId });
@@ -63,13 +64,25 @@ async function verifyGoogle(credential: string): Promise<AdminIdentity> {
     throw new HttpError(403, 'That Google account has no verified email address.');
   }
 
-  const email = payload.email.toLowerCase();
+  return { email: payload.email.toLowerCase(), name: payload.name?.trim() ?? '' };
+}
+
+/** Admin only: the identity must also be on the allowlist. */
+async function verifyGoogle(credential: string): Promise<AdminIdentity> {
+  const clientId = googleClientId();
+  const allowed = adminEmails();
+
+  if (!clientId || allowed.length === 0) {
+    throw new HttpError(401, 'Invalid token.');
+  }
+
+  const { email, name } = await verifyGoogleIdentity(credential, clientId);
 
   if (!allowed.includes(email)) {
     throw new HttpError(403, `${email} is not on the admin list.`);
   }
 
-  return { kind: 'person', email, name: payload.name ?? email };
+  return { kind: 'person', email, name: name || email };
 }
 
 function bearer(req: Pick<Request, 'get'>): string | null {
@@ -108,6 +121,32 @@ export const requireAdmin: RequestHandler = (req, _res, next) => {
     })
     .catch(next);
 };
+
+async function authenticateUser(req: Request): Promise<UserIdentity> {
+  const clientId = googleClientId();
+  if (!clientId) throw new HttpError(503, 'Writing posts is disabled: GOOGLE_CLIENT_ID is not set.');
+
+  const credential = bearer(req);
+  if (!credential) throw new HttpError(401, 'Send an Authorization: Bearer <token> header.');
+  if (!looksLikeJwt(credential)) throw new HttpError(401, 'Invalid token.');
+
+  const { email, name } = await verifyGoogleIdentity(credential, clientId);
+  return { email, name: (name || email.split('@')[0]!).slice(0, 160) };
+}
+
+export const requireUser: RequestHandler = (req, _res, next) => {
+  authenticateUser(req)
+    .then((user) => {
+      req.user = user;
+      next();
+    })
+    .catch(next);
+};
+
+export function userIdentity(req: Request): UserIdentity {
+  if (!req.user) throw new HttpError(401, 'Sign in required.');
+  return req.user;
+}
 
 export async function adminIdentity(req: Request): Promise<AdminIdentity | null> {
   try {

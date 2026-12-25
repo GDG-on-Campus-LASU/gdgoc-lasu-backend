@@ -1,3 +1,5 @@
+import type { ClientSession, ObjectId } from 'mongodb';
+import type { Root, RootContent } from 'hast';
 import { z } from 'zod';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
@@ -34,30 +36,52 @@ const sanitizeSchema: SanitizeSchema = {
   },
 };
 
+/**
+ * Outbound links are marked so the blog is not free SEO for spammers. Applied
+ * to every post, which is simpler than special-casing submitted ones.
+ */
+function markLinks(node: Root | RootContent): void {
+  if (node.type === 'element' && node.tagName === 'a') {
+    const href = node.properties.href;
+    if (typeof href === 'string' && /^(https?:)?\/\//i.test(href)) {
+      node.properties.rel = ['nofollow', 'ugc', 'noopener'];
+    }
+  }
+  if ('children' in node) node.children.forEach(markLinks);
+}
+
 const processor = unified()
   .use(remarkParse)
   .use(remarkGfm)
   .use(remarkRehype, { allowDangerousHtml: true })
   .use(rehypeSanitize, sanitizeSchema)
+  // After sanitising, so nothing the author wrote can override it.
+  .use(() => (tree: Root) => markLinks(tree))
   .use(rehypeStringify);
 
 export function renderMarkdown(markdown: string): string {
   return String(processor.processSync(markdown));
 }
 
-function estimateReadingTime(markdown: string): number {
+export function estimateReadingTime(markdown: string): number {
   const words = markdown.trim().split(/\s+/).filter(Boolean).length;
   return Math.max(1, Math.round(words / 200));
 }
 
+
+export const RESERVED_SLUGS = ['submissions'];
+
+export const slugField = z
+  .string()
+  .trim()
+  .min(1)
+  .max(120)
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Must be lowercase words joined by single hyphens')
+  .refine((slug) => !RESERVED_SLUGS.includes(slug), 'That slug is reserved');
+
 const postFields = z
   .object({
-    slug: z
-      .string()
-      .trim()
-      .min(1)
-      .max(120)
-      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Must be lowercase words joined by single hyphens'),
+    slug: slugField,
     title: z.string().trim().min(1).max(250),
     excerpt: z.string().trim().max(600).optional(),
     date: z
@@ -92,11 +116,13 @@ export interface PostDoc {
   tags: string[];
   markdown: string;
   draft: boolean;
+  /** Set when the post came from the review queue. */
+  submissionId?: ObjectId | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
-function metaFromDoc(doc: PostDoc): PostMeta {
+export function metaFromDoc(doc: PostDoc): PostMeta {
   return {
     slug: doc._id,
     title: doc.title,
@@ -148,6 +174,32 @@ export function formatPostDate(iso: string): string {
     year: 'numeric',
     timeZone: 'UTC',
   });
+}
+
+
+export async function availablePostSlug(base: string, session: ClientSession): Promise<string> {
+  const collection = await posts();
+
+  for (let suffix = 1; suffix <= 50; suffix += 1) {
+    const candidate = suffix === 1 ? base : `${base}-${suffix}`;
+    if (RESERVED_SLUGS.includes(candidate)) continue;
+    const taken = await collection.findOne({ _id: candidate }, { session, projection: { _id: 1 } });
+    if (!taken) return candidate;
+  }
+
+  throw new ConflictError(`Could not derive a free slug from "${base}". Pass an explicit "slug".`);
+}
+
+export async function insertPost(doc: PostDoc, session: ClientSession): Promise<PostMeta> {
+  try {
+    await (await posts()).insertOne(doc, { session });
+  } catch (error) {
+    if (isDuplicateKey(error)) {
+      throw new ConflictError(`A record with the slug "${doc._id}" already exists.`);
+    }
+    throw error;
+  }
+  return metaFromDoc(doc);
 }
 
 export async function createPost(input: PostInput): Promise<Post> {

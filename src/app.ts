@@ -7,6 +7,7 @@ import { teamRouter } from './modules/team/routes.js';
 import { submissionsRouter } from './modules/team/submissions.routes.js';
 import { eventsRouter } from './modules/events/routes.js';
 import { postsRouter } from './modules/posts/routes.js';
+import { postSubmissionsRouter } from './modules/posts/submissions.routes.js';
 import { uploadsRouter } from './modules/uploads/routes.js';
 import { healthRouter } from './modules/health/routes.js';
 import { authRouter } from './modules/auth/routes.js';
@@ -42,6 +43,8 @@ export function createApp(): Express {
   app.use('/team', teamRouter);
   app.use('/tenure', tenureRouter);
   app.use('/events', eventsRouter);
+  // Must stay above /posts, or `/posts/:slug` swallows "submissions".
+  app.use('/posts/submissions', postSubmissionsRouter);
   app.use('/posts', postsRouter);
   app.use('/uploads', uploadsRouter);
 
@@ -65,6 +68,7 @@ export function createApp(): Express {
         '/tenure',
         '/events',
         '/posts',
+        '/posts/submissions',
         '/uploads',
         '/docs',
         '/openapi.json',

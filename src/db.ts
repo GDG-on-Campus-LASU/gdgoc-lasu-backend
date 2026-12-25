@@ -13,6 +13,7 @@ export const COLLECTIONS = {
   posts: 'posts',
   submissions: 'team_submissions',
   settings: 'settings',
+  postSubmissions: 'post_submissions',
 } as const;
 
 const DEFAULT_POOL_MAX = 5;
