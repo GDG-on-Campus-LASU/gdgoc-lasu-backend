@@ -112,6 +112,7 @@ Bearer …` header — either a lead's Google ID token or `ADMIN_API_TOKEN`. See
 | PATCH | `/tenure` | ✓ | Turn the site over to a new committee |
 | GET | `/uploads` | – | The current limits |
 | POST | `/uploads` | ✓ | multipart `file`, optional `prefix` |
+| POST | `/uploads/blog` | Google sign-in | multipart `file`, for contributors' articles; 30 an hour per account |
 
 A team member can be addressed by either identifier. The id is a 24-character
 hex ObjectId (`6752f1a9c3d4e5f607182930`); events and posts are keyed by their
